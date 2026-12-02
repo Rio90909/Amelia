@@ -1,5 +1,9 @@
 package com.amelia.ai.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,7 +38,9 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -63,10 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.amelia.ai.data.ai.AiProvider
 import com.amelia.ai.data.ai.FirebaseAiSetupStatus
 import com.amelia.ai.data.ai.KeyImportParser
@@ -74,6 +82,7 @@ import com.amelia.ai.data.ai.ModelCatalog
 import com.amelia.ai.data.local.ApiKeySlotEntity
 import com.amelia.ai.data.prefs.AmeliaUserSettings
 import com.amelia.ai.data.security.ApiKeyCrypto
+import com.amelia.ai.notifications.AmeliaCaringScheduler
 import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
 import com.amelia.ai.ui.components.AmeliaGradientButton
@@ -98,6 +107,12 @@ fun SettingsScreen(
     onSelectAccentTheme: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
     onTestApiVoice: () -> Unit,
+    onSetProviderRoutingMode: (String) -> Unit = {},
+    onSetPreferredTtsProvider: (String) -> Unit = {},
+    onSetPreferredImageProvider: (String) -> Unit = {},
+    onSetPreferredVideoProvider: (String) -> Unit = {},
+    onSetCaringNotifications: (Boolean, Int?) -> Unit = { _, _ -> },
+    onSendTestCaringNotification: () -> Unit = {},
     onToggleLongTermMemory: (Boolean) -> Unit,
     onSaveApiKeySlot: (Int, String, AiProvider, String, String, String) -> Unit,
     onDeleteApiKeySlot: (Int) -> Unit,
@@ -109,12 +124,23 @@ fun SettingsScreen(
     onClearAllMemory: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
+    val context = LocalContext.current
     var showAddKeyDialog by remember { mutableStateOf(false) }
     var editingSlot by remember { mutableStateOf<ApiKeySlotEntity?>(null) }
     var showVoicePickerDialog by remember { mutableStateOf(false) }
     var showPasteJsonDialog by remember { mutableStateOf(false) }
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showAllSlotsDialog by remember { mutableStateOf(false) }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onSetCaringNotifications(true, settings.caringIntervalHours)
+        } else {
+            onSetCaringNotifications(false, settings.caringIntervalHours)
+        }
+    }
 
     val today = remember { LocalDate.now().toString() }
 
@@ -139,7 +165,7 @@ fun SettingsScreen(
                 color = colors.textPrimary
             )
 
-            // 1. Profile card (Amelia v4.0)
+            // 1. Profile card (Amelia v5.0)
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -153,8 +179,13 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
+                        val modeTag = when (settings.authMode) {
+                            "guest" -> "Guest mode"
+                            "email" -> "Email profile"
+                            else -> "Google profile"
+                        }
                         Text(
-                            text = "Version 4.0 · Friend to ${settings.userName}",
+                            text = "Version 5.0 · Friend to ${settings.userName} · $modeTag",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -263,7 +294,96 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Permissions & Default Digital Assistant
+            // 3. Proactive Caring Check-ins (v5)
+            SettingsSectionTitle("Proactive Caring Check-ins")
+            AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = colors.accentPink
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Amelia caring messages",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Gentle check-ins like \"I was missing talking to you\" when you've been away.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.caringNotificationsEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !AmeliaCaringScheduler.hasNotificationPermission(context)
+                                ) {
+                                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSetCaringNotifications(enable, settings.caringIntervalHours)
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_caring_notifications_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = colors.accentPink
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(6 to "Every 6h", 12 to "Every 12h", 24 to "Once a day").forEach { (hours, label) ->
+                            val selected = settings.caringIntervalHours == hours
+                            ChoicePill(
+                                label = label,
+                                selected = selected,
+                                onClick = { onSetCaringNotifications(settings.caringNotificationsEnabled, hours) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Quiet hours: 10 PM – 8 AM · Never spams",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !AmeliaCaringScheduler.hasNotificationPermission(context)
+                                ) {
+                                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSendTestCaringNotification()
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_test_caring_button")
+                        ) {
+                            Text("Test check-in", color = colors.accentPink, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // 4. Permissions & Default Digital Assistant
             SettingsSectionTitle("Permissions & Default Assistant")
             AmeliaGlassCard(
                 modifier = Modifier
@@ -316,7 +436,132 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. API Voice (No Google TTS fallback, no 24/7 loop)
+            // 5. Optional AI Provider Choices & Routing (v5)
+            SettingsSectionTitle("AI Provider Choices & Routing")
+            AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Hub, contentDescription = null, tint = colors.accentPurple, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Routing Mode",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "universal" to "Universal Router",
+                            "gemini_only" to "Gemini-Only Voice & Keys",
+                            "custom_keys" to "Custom Key Slots"
+                        ).forEach { (id, label) ->
+                            ChoicePill(
+                                label = label,
+                                selected = settings.providerRoutingMode == id,
+                                onClick = { onSetProviderRoutingMode(id) }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.cardBorder)
+
+                    // Preferred Voice / TTS provider
+                    Text(
+                        text = "Preferred Voice / TTS Provider",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "auto" to "Auto",
+                            AiProvider.FIREBASE_GEMINI.id to "Firebase",
+                            AiProvider.GEMINI.id to "Gemini",
+                            AiProvider.ELEVENLABS.id to "ElevenLabs",
+                            AiProvider.CARTESIA.id to "Cartesia",
+                            AiProvider.FISH_AUDIO.id to "Fish Audio"
+                        ).forEach { (id, label) ->
+                            ChoicePill(
+                                label = label,
+                                selected = settings.preferredTtsProvider.equals(id, ignoreCase = true),
+                                onClick = { onSetPreferredTtsProvider(id) }
+                            )
+                        }
+                    }
+
+                    // Preferred Image provider
+                    Text(
+                        text = "Preferred Image Provider",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "auto" to "Auto",
+                            AiProvider.POLLINATIONS.id to "Pollinations (Free)",
+                            AiProvider.FIREBASE_GEMINI.id to "Firebase",
+                            AiProvider.CLOUDFLARE_AI.id to "Cloudflare",
+                            AiProvider.HUGGINGFACE.id to "Hugging Face",
+                            AiProvider.FAL_AI.id to "fal.ai",
+                            AiProvider.STABILITY.id to "Stability",
+                            AiProvider.REPLICATE.id to "Replicate"
+                        ).forEach { (id, label) ->
+                            ChoicePill(
+                                label = label,
+                                selected = settings.preferredImageProvider.equals(id, ignoreCase = true),
+                                onClick = { onSetPreferredImageProvider(id) }
+                            )
+                        }
+                    }
+
+                    // Preferred Video provider
+                    Text(
+                        text = "Preferred Video Provider",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "auto" to "Auto",
+                            AiProvider.LUMA.id to "Luma",
+                            AiProvider.HAILUO.id to "Hailuo",
+                            AiProvider.FAL_AI.id to "fal.ai",
+                            AiProvider.REPLICATE.id to "Replicate",
+                            AiProvider.KLING.id to "Kling"
+                        ).forEach { (id, label) ->
+                            ChoicePill(
+                                label = label,
+                                selected = settings.preferredVideoProvider.equals(id, ignoreCase = true),
+                                onClick = { onSetPreferredVideoProvider(id) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Honest billing note: Video APIs use free credits or paid billing — not unlimited free.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            // 6. API Voice
             SettingsSectionTitle("API Voice")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -349,7 +594,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Native Firebase AI Logic (Gemini without raw API keys) + App Check status
+            // 7. Native Firebase AI Logic (Gemini without raw API keys) + App Check status
             val usingFirebaseNative = settings.selectedProvider.equals(AiProvider.FIREBASE_GEMINI.id, ignoreCase = true)
             SettingsSectionTitle("Firebase Gemini (Native)")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -446,8 +691,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. API Keys (50 encrypted slots + Auto-rotation + JSON import)
-            SettingsSectionTitle("API Keys · 50 Encrypted Free Slots")
+            // 8. API Keys (60 encrypted universal slots + Auto-rotation + JSON import)
+            SettingsSectionTitle("API Keys · ${KeyImportParser.MAX_SLOTS} Encrypted Universal Slots")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -458,12 +703,12 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${apiKeySlots.size} / 50 key slots filled",
+                                text = "${apiKeySlots.size} / ${KeyImportParser.MAX_SLOTS} universal key slots filled",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Encrypted via Android Keystore · Excluded from backup · Sent via x-goog-api-key header.",
+                                text = "Supports Chat, Voice TTS, Image, Video & GIF providers · Android Keystore encrypted · Never pushed to GitHub.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -510,7 +755,7 @@ fun SettingsScreen(
                             Text("Paste JSON / format", color = colors.accentPurple)
                         }
                         TextButton(onClick = { showAllSlotsDialog = true }) {
-                            Text("View all 50 slots", color = colors.accentPink)
+                            Text("View all ${KeyImportParser.MAX_SLOTS} slots", color = colors.accentPink)
                         }
                     }
 
@@ -529,7 +774,7 @@ fun SettingsScreen(
                         }
                         if (apiKeySlots.size > 6) {
                             Text(
-                                text = "+ ${apiKeySlots.size - 6} more encrypted key slots (tap \"View all 50 slots\")",
+                                text = "+ ${apiKeySlots.size - 6} more encrypted key slots (tap \"View all ${KeyImportParser.MAX_SLOTS} slots\")",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )
@@ -538,7 +783,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Code Viewer & HTML Projects
+            // 9. Code Viewer & HTML Projects
             SettingsSectionTitle("Coding & HTML Projects")
             AmeliaGlassCard(
                 modifier = Modifier
@@ -572,7 +817,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. Memory (up to 300 MB local)
+            // 10. Memory (up to 300 MB local)
             SettingsSectionTitle("Memory")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -583,8 +828,8 @@ fun SettingsScreen(
                         Icon(Icons.Filled.Psychology, contentDescription = null, tint = colors.accentPink)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Long-term memory", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text("Private on-device memory (up to 300 MB)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Shared long-term memory", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text("All chat models share private on-device memory (up to 300 MB)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = settings.longTermMemoryEnabled,
@@ -602,7 +847,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. About
+            // 11. About
             SettingsSectionTitle("About")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -618,7 +863,7 @@ fun SettingsScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Version 4.0 · Firebase Gemini + 50 encrypted slots · Local 300 MB memory",
+                            text = "Version 5.0 · Universal AI Router · ${KeyImportParser.MAX_SLOTS} encrypted slots · Local 300 MB memory",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -633,7 +878,7 @@ fun SettingsScreen(
     if (showAddKeyDialog) {
         val nextFreeSlot = remember(apiKeySlots) {
             val used = apiKeySlots.map { it.slotIndex }.toSet()
-            (1..50).firstOrNull { it !in used } ?: 1
+            (1..KeyImportParser.MAX_SLOTS).firstOrNull { it !in used } ?: 1
         }
         AddOrEditKeySlotDialog(
             initialSlot = editingSlot,
@@ -739,7 +984,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showAllSlotsDialog = false },
             containerColor = colors.surfaceCard,
-            title = { Text("All 50 Encrypted API Key Slots", color = colors.textPrimary) },
+            title = { Text("All ${KeyImportParser.MAX_SLOTS} Encrypted API Key Slots", color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -748,7 +993,7 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    (1..50).forEach { idx ->
+                    (1..KeyImportParser.MAX_SLOTS).forEach { idx ->
                         val slot = slotsMap[idx]
                         if (slot != null) {
                             KeySlotRow(
@@ -833,6 +1078,33 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun ChoicePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalAmeliaColors.current
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) colors.accentPink else colors.surfaceElevated,
+        border = BorderStroke(1.dp, if (selected) colors.accentPink else colors.cardBorder)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) Color.White else colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun SettingsSectionTitle(title: String) {
     val colors = LocalAmeliaColors.current
     Text(
@@ -855,6 +1127,7 @@ private fun KeySlotRow(
     val maskedKey = remember(slot.apiKey) {
         ApiKeyCrypto.maskForDisplay(slot.apiKey).ifBlank { "••••••••" }
     }
+    val providerObj = remember(slot.provider) { AiProvider.fromId(slot.provider) }
 
     Row(
         modifier = Modifier
@@ -884,14 +1157,14 @@ private fun KeySlotRow(
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${slot.label} · ${slot.provider}",
+                text = "${slot.label} · ${providerObj.displayName}",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "$maskedKey · ${slot.modelName}",
+                text = "$maskedKey · ${providerObj.category.label} · ${slot.modelName}",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (exhausted) AmeliaWarningAmber else colors.textSecondary,
                 maxLines = 1,
@@ -915,7 +1188,9 @@ private fun AddOrEditKeySlotDialog(
     var slotIndex by remember { mutableIntStateOf(initialSlot?.slotIndex ?: defaultSlotIndex) }
     var selectedProvider by remember {
         val initial = initialSlot?.let { AiProvider.fromId(it.provider) } ?: AiProvider.GEMINI
-        mutableStateOf(if (initial == AiProvider.FIREBASE_GEMINI) AiProvider.GEMINI else initial)
+        mutableStateOf(
+            if (initial == AiProvider.FIREBASE_GEMINI || initial == AiProvider.POLLINATIONS) AiProvider.GEMINI else initial
+        )
     }
     var label by remember { mutableStateOf(initialSlot?.label ?: "") }
     var apiKey by remember {
@@ -929,7 +1204,7 @@ private fun AddOrEditKeySlotDialog(
         containerColor = colors.surfaceCard,
         title = {
             Text(
-                text = "API Key Slot #$slotIndex (1–50)",
+                text = "Universal Key Slot #$slotIndex (1–${KeyImportParser.MAX_SLOTS})",
                 color = colors.textPrimary
             )
         },
@@ -938,13 +1213,16 @@ private fun AddOrEditKeySlotDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "${selectedProvider.displayName} · ${selectedProvider.category.label} (${selectedProvider.pricingTier.badgeText})",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accentPink
+                )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AiProvider.entries
-                        .filter { it != AiProvider.FIREBASE_GEMINI }
-                        .forEach { provider ->
+                    AiProvider.keySlotProviders.forEach { provider ->
                         val active = selectedProvider == provider
                         Surface(
                             modifier = Modifier
@@ -955,11 +1233,12 @@ private fun AddOrEditKeySlotDialog(
                                     modelName = ModelCatalog.defaultModelFor(provider)
                                 },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (active) colors.accentPink else colors.surfaceElevated
+                            color = if (active) colors.accentPink else colors.surfaceElevated,
+                            border = BorderStroke(1.dp, if (active) colors.accentPink else colors.cardBorder)
                         ) {
                             Text(
                                 text = provider.displayName.substringBefore(" "),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                 color = if (active) Color.White else colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
@@ -981,19 +1260,17 @@ private fun AddOrEditKeySlotDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (selectedProvider.isOpenAiCompatible) {
-                    OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text("Endpoint URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Endpoint URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = modelName,
                     onValueChange = { modelName = it },
-                    label = { Text("Model ID") },
+                    label = { Text("Model / Voice ID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amelia.ai.data.ai.AiProvider
@@ -17,6 +19,7 @@ private val Context.ameliaDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class AmeliaUserSettings(
     val isLoggedIn: Boolean = false,
+    val authMode: String = "none", // "google", "email", "guest", "none"
     val hasCompletedWelcome: Boolean = false,
     val userName: String = "Rio",
     val userEmail: String = "",
@@ -27,14 +30,25 @@ data class AmeliaUserSettings(
     val selectedModelLabel: String = "3.8-flash",
     val selectedVoiceName: String = "Aoede",
     val longTermMemoryEnabled: Boolean = true,
+    val privateMemoryChatEnabled: Boolean = false,
     val liveVoiceReplyInChat: Boolean = true,
-    val translateModeEnabled: Boolean = false
+    val translateModeEnabled: Boolean = false,
+    // v5 provider routing & media choices
+    val providerRoutingMode: String = "universal", // "universal", "gemini_only", "custom_keys"
+    val preferredTtsProvider: String = "auto", // "auto", "FIREBASE_GEMINI", "GEMINI", "ELEVENLABS", "CARTESIA", "FISH_AUDIO"
+    val preferredImageProvider: String = "auto", // "auto", "POLLINATIONS", "FIREBASE_GEMINI", "GEMINI", "CLOUDFLARE_AI", "HUGGINGFACE", "STABILITY", "REPLICATE", "FAL_AI"
+    val preferredVideoProvider: String = "auto", // "auto", "LUMA", "HAILUO", "FAL_AI", "REPLICATE", "KLING"
+    // v5 proactive caring notifications
+    val caringNotificationsEnabled: Boolean = false,
+    val caringIntervalHours: Int = 12,
+    val lastInteractionAtMillis: Long = 0L
 )
 
 class AmeliaPreferences(private val context: Context) {
 
     private object Keys {
         val IS_LOGGED_IN = booleanPreferencesKey("is_logged_in")
+        val AUTH_MODE = stringPreferencesKey("auth_mode")
         val HAS_COMPLETED_WELCOME = booleanPreferencesKey("has_completed_welcome")
         val USER_NAME = stringPreferencesKey("user_name")
         val USER_EMAIL = stringPreferencesKey("user_email")
@@ -45,8 +59,16 @@ class AmeliaPreferences(private val context: Context) {
         val SELECTED_MODEL_LABEL = stringPreferencesKey("selected_model_label")
         val SELECTED_VOICE_NAME = stringPreferencesKey("selected_voice_name")
         val LONG_TERM_MEMORY = booleanPreferencesKey("long_term_memory")
+        val PRIVATE_MEMORY_CHAT = booleanPreferencesKey("private_memory_chat")
         val LIVE_VOICE_CHAT = booleanPreferencesKey("live_voice_chat")
         val TRANSLATE_MODE = booleanPreferencesKey("translate_mode")
+        val PROVIDER_ROUTING_MODE = stringPreferencesKey("provider_routing_mode")
+        val PREFERRED_TTS_PROVIDER = stringPreferencesKey("preferred_tts_provider")
+        val PREFERRED_IMAGE_PROVIDER = stringPreferencesKey("preferred_image_provider")
+        val PREFERRED_VIDEO_PROVIDER = stringPreferencesKey("preferred_video_provider")
+        val CARING_NOTIFICATIONS = booleanPreferencesKey("caring_notifications")
+        val CARING_INTERVAL_HOURS = intPreferencesKey("caring_interval_hours")
+        val LAST_INTERACTION_MS = longPreferencesKey("last_interaction_ms")
     }
 
     val settingsFlow: Flow<AmeliaUserSettings> = context.ameliaDataStore.data.map { prefs ->
@@ -71,6 +93,7 @@ class AmeliaPreferences(private val context: Context) {
 
         AmeliaUserSettings(
             isLoggedIn = prefs[Keys.IS_LOGGED_IN] ?: false,
+            authMode = prefs[Keys.AUTH_MODE] ?: "none",
             hasCompletedWelcome = prefs[Keys.HAS_COMPLETED_WELCOME] ?: false,
             userName = prefs[Keys.USER_NAME]?.ifBlank { "Rio" } ?: "Rio",
             userEmail = prefs[Keys.USER_EMAIL] ?: "",
@@ -81,14 +104,24 @@ class AmeliaPreferences(private val context: Context) {
             selectedModelLabel = realLabel,
             selectedVoiceName = prefs[Keys.SELECTED_VOICE_NAME]?.ifBlank { "Aoede" } ?: "Aoede",
             longTermMemoryEnabled = prefs[Keys.LONG_TERM_MEMORY] ?: true,
+            privateMemoryChatEnabled = prefs[Keys.PRIVATE_MEMORY_CHAT] ?: false,
             liveVoiceReplyInChat = prefs[Keys.LIVE_VOICE_CHAT] ?: true,
-            translateModeEnabled = prefs[Keys.TRANSLATE_MODE] ?: false
+            translateModeEnabled = prefs[Keys.TRANSLATE_MODE] ?: false,
+            providerRoutingMode = prefs[Keys.PROVIDER_ROUTING_MODE] ?: "universal",
+            preferredTtsProvider = prefs[Keys.PREFERRED_TTS_PROVIDER] ?: "auto",
+            preferredImageProvider = prefs[Keys.PREFERRED_IMAGE_PROVIDER] ?: "auto",
+            preferredVideoProvider = prefs[Keys.PREFERRED_VIDEO_PROVIDER] ?: "auto",
+            caringNotificationsEnabled = prefs[Keys.CARING_NOTIFICATIONS] ?: false,
+            caringIntervalHours = prefs[Keys.CARING_INTERVAL_HOURS] ?: 12,
+            lastInteractionAtMillis = prefs[Keys.LAST_INTERACTION_MS] ?: 0L
         )
     }
 
-    suspend fun saveLogin(name: String, email: String) {
+    suspend fun saveLogin(name: String, email: String, authMode: String = "google") {
         context.ameliaDataStore.edit {
             it[Keys.IS_LOGGED_IN] = true
+            it[Keys.AUTH_MODE] = authMode
+            it[Keys.HAS_COMPLETED_WELCOME] = true
             it[Keys.USER_NAME] = name.trim().ifBlank { "Rio" }
             it[Keys.USER_EMAIL] = email.trim()
         }
@@ -126,11 +159,44 @@ class AmeliaPreferences(private val context: Context) {
         context.ameliaDataStore.edit { it[Keys.LONG_TERM_MEMORY] = enabled }
     }
 
+    suspend fun setPrivateMemoryChatEnabled(enabled: Boolean) {
+        context.ameliaDataStore.edit { it[Keys.PRIVATE_MEMORY_CHAT] = enabled }
+    }
+
     suspend fun setLiveVoiceReplyInChat(enabled: Boolean) {
         context.ameliaDataStore.edit { it[Keys.LIVE_VOICE_CHAT] = enabled }
     }
 
     suspend fun setTranslateMode(enabled: Boolean) {
         context.ameliaDataStore.edit { it[Keys.TRANSLATE_MODE] = enabled }
+    }
+
+    suspend fun setProviderRoutingMode(mode: String) {
+        context.ameliaDataStore.edit { it[Keys.PROVIDER_ROUTING_MODE] = mode }
+    }
+
+    suspend fun setPreferredTtsProvider(providerId: String) {
+        context.ameliaDataStore.edit { it[Keys.PREFERRED_TTS_PROVIDER] = providerId }
+    }
+
+    suspend fun setPreferredImageProvider(providerId: String) {
+        context.ameliaDataStore.edit { it[Keys.PREFERRED_IMAGE_PROVIDER] = providerId }
+    }
+
+    suspend fun setPreferredVideoProvider(providerId: String) {
+        context.ameliaDataStore.edit { it[Keys.PREFERRED_VIDEO_PROVIDER] = providerId }
+    }
+
+    suspend fun setCaringNotifications(enabled: Boolean, intervalHours: Int? = null) {
+        context.ameliaDataStore.edit {
+            it[Keys.CARING_NOTIFICATIONS] = enabled
+            if (intervalHours != null) {
+                it[Keys.CARING_INTERVAL_HOURS] = intervalHours.coerceIn(6, 24)
+            }
+        }
+    }
+
+    suspend fun markLastInteraction(timestampMs: Long = System.currentTimeMillis()) {
+        context.ameliaDataStore.edit { it[Keys.LAST_INTERACTION_MS] = timestampMs }
     }
 }

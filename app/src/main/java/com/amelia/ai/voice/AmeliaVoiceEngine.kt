@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,28 +15,37 @@ import android.speech.SpeechRecognizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Amelia v4 Voice Engine:
- * - Zero Android/Google local TTS fallback. Plays ONLY API-synthesized PCM audio via AudioTrack.
- * - Zero 24/7 listening or repeat wake-word loop. Listens ONLY on explicit tap-to-talk OR while
- *   Rio's live session is actively running, and stops completely the moment Rio ends it.
+ * Amelia v5 Voice Engine:
+ * - Zero Android/Google local TTS fallback. Plays API-synthesized audio ONLY:
+ *   1) Raw 24kHz PCM from Firebase Gemini / Gemini TTS via AudioTrack with real-time RMS lip-sync
+ *   2) MP3/WAV from ElevenLabs, Cartesia Sonic, and Fish Audio via MediaPlayer
+ * - Google Voice Access-style continuous listening ONLY while liveSessionActive == true.
+ * - Immediately releases hardware mic & audio when live session stops, user says "okay bye bye",
+ *   ends call, or swipes app from recents.
  */
 class AmeliaVoiceEngine(
     private val context: Context,
     private val onRecognizedText: (String) -> Unit,
     private val onStatusUpdate: (String) -> Unit = {},
-    private val onAmplitudeChanged: (Float) -> Unit = {}
+    private val onAmplitudeChanged: (Float) -> Unit = {},
+    private val onPartialWordsChanged: (String) -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var audioTrack: AudioTrack? = null
+    private var mediaPlayer: MediaPlayer? = null
     private var playbackThread: Thread? = null
     private val stopPlaybackFlag = AtomicBoolean(false)
 
+    @Volatile
     private var liveSessionActive: Boolean = false
     private var currentRecognitionLocale: String = "en-IN"
 
@@ -54,8 +64,8 @@ class AmeliaVoiceEngine(
     fun setLiveSessionActive(active: Boolean) {
         liveSessionActive = active
         if (!active) {
-            stopListening()
-            stopPlayback()
+            releaseMicrophoneImmediately()
+            stopPlaybackInternal()
         }
     }
 
@@ -72,28 +82,35 @@ class AmeliaVoiceEngine(
     }
 
     fun stopListening() {
+        releaseMicrophoneImmediately()
+    }
+
+    fun releaseMicrophoneImmediately() {
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             _isListening.value = false
             _partialTranscript.value = ""
+            onPartialWordsChanged("")
             try {
                 speechRecognizer?.stopListening()
                 speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
             } catch (_: Exception) {
-                // Ignore recognizer cancellation errors
+                // Ignore recognizer release errors
             }
+            speechRecognizer = null
         }
     }
 
     /**
-     * Plays 16-bit signed mono PCM audio returned by Gemini Native Audio TTS API.
-     * Computes real-time RMS per audio chunk to drive mouth lip-sync & the pink edge light.
+     * Plays 16-bit signed mono PCM audio returned by Firebase Gemini or Gemini TTS API.
      */
     fun playPcmAudio(
         pcmBytes: ByteArray,
         sampleRateHz: Int = 24000,
         onComplete: () -> Unit = {}
     ) {
-        stopListening()
+        releaseMicrophoneImmediately()
         stopPlaybackInternal()
 
         if (pcmBytes.isEmpty()) {
@@ -134,7 +151,7 @@ class AmeliaVoiceEngine(
                 audioTrack = track
                 track.play()
 
-                val chunkSize = 2400 // ~50ms of 24kHz 16-bit mono audio
+                val chunkSize = 2400
                 var offset = 0
                 while (offset < pcmBytes.size && !stopPlaybackFlag.get()) {
                     val toWrite = minOf(chunkSize, pcmBytes.size - offset)
@@ -156,27 +173,93 @@ class AmeliaVoiceEngine(
                 } catch (_: Exception) {
                     // Ignore release error
                 }
-                if (audioTrack === track) {
-                    audioTrack = null
-                }
-                _mouthOpenness.value = 0f
-                _isSpeaking.value = false
-                onAmplitudeChanged(0f)
-
-                mainHandler.post {
-                    onComplete()
-                    if (liveSessionActive && !stopPlaybackFlag.get()) {
-                        mainHandler.postDelayed({
-                            if (liveSessionActive && !_isSpeaking.value) {
-                                startRecognizerInternal()
-                            }
-                        }, 350L)
-                    }
-                }
+                if (audioTrack === track) audioTrack = null
+                finishPlaybackOnMain(onComplete)
             }
         }.apply {
-            name = "AmeliaApiVoicePlayer"
+            name = "AmeliaApiVoicePcmPlayer"
             start()
+        }
+    }
+
+    /**
+     * Plays MP3/WAV encoded audio returned by ElevenLabs, Cartesia Sonic, or Fish Audio TTS APIs.
+     */
+    fun playEncodedAudio(
+        audioBytes: ByteArray,
+        mimeType: String = "audio/mpeg",
+        onComplete: () -> Unit = {}
+    ) {
+        releaseMicrophoneImmediately()
+        stopPlaybackInternal()
+
+        if (audioBytes.isEmpty()) {
+            mainHandler.post(onComplete)
+            return
+        }
+
+        stopPlaybackFlag.set(false)
+        _isSpeaking.value = true
+
+        playbackThread = Thread {
+            val ext = if (mimeType.contains("wav")) "wav" else "mp3"
+            val tempFile = File(context.cacheDir, "amelia_tts_${System.currentTimeMillis()}.$ext")
+            try {
+                tempFile.writeBytes(audioBytes)
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(tempFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                mediaPlayer = player
+
+                var phase = 0.0
+                while (!stopPlaybackFlag.get() && runCatching { player.isPlaying }.getOrDefault(false)) {
+                    phase += 0.45
+                    val pulse = (0.28f + abs(sin(phase)).toFloat() * 0.55f).coerceIn(0.15f, 0.9f)
+                    _mouthOpenness.value = pulse
+                    onAmplitudeChanged(pulse)
+                    Thread.sleep(60L)
+                }
+            } catch (_: Exception) {
+                // Gracefully complete
+            } finally {
+                try {
+                    mediaPlayer?.stop()
+                    mediaPlayer?.release()
+                } catch (_: Exception) {
+                    // Ignore
+                }
+                mediaPlayer = null
+                runCatching { tempFile.delete() }
+                finishPlaybackOnMain(onComplete)
+            }
+        }.apply {
+            name = "AmeliaApiVoiceEncodedPlayer"
+            start()
+        }
+    }
+
+    private fun finishPlaybackOnMain(onComplete: () -> Unit) {
+        _mouthOpenness.value = 0f
+        _isSpeaking.value = false
+        onAmplitudeChanged(0f)
+
+        mainHandler.post {
+            onComplete()
+            if (liveSessionActive && !stopPlaybackFlag.get()) {
+                mainHandler.postDelayed({
+                    if (liveSessionActive && !_isSpeaking.value) {
+                        startRecognizerInternal()
+                    }
+                }, 350L)
+            }
         }
     }
 
@@ -193,6 +276,13 @@ class AmeliaVoiceEngine(
         } catch (_: Exception) {
             // Ignore
         }
+        try {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+            // Ignore
+        }
+        mediaPlayer = null
         playbackThread = null
         _isSpeaking.value = false
         _mouthOpenness.value = 0f
@@ -216,10 +306,7 @@ class AmeliaVoiceEngine(
                     _isListening.value = true
                 }
 
-                override fun onRmsChanged(rmsdB: Float) {
-                    // Gentle reactivity while listening
-                }
-
+                override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
@@ -229,15 +316,18 @@ class AmeliaVoiceEngine(
                 override fun onError(error: Int) {
                     _isListening.value = false
                     _partialTranscript.value = ""
-                    // Re-arm ONLY if Rio explicitly has an active live session running
+                    onPartialWordsChanged("")
+                    // Re-arm ONLY while Rio explicitly keeps an active live session running
                     if (liveSessionActive && !_isSpeaking.value &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
                     ) {
                         mainHandler.postDelayed({
                             if (liveSessionActive && !_isSpeaking.value) {
                                 startRecognizerInternal()
                             }
-                        }, 600L)
+                        }, 550L)
                     } else if (!liveSessionActive) {
                         val msg = when (error) {
                             SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
@@ -257,12 +347,13 @@ class AmeliaVoiceEngine(
                         ?.trim()
                         .orEmpty()
                     _partialTranscript.value = ""
+                    onPartialWordsChanged(spoken)
                     if (spoken.isNotBlank()) {
                         onRecognizedText(spoken)
                     } else if (liveSessionActive && !_isSpeaking.value) {
                         mainHandler.postDelayed({
                             if (liveSessionActive && !_isSpeaking.value) startRecognizerInternal()
-                        }, 500L)
+                        }, 450L)
                     }
                 }
 
@@ -274,6 +365,7 @@ class AmeliaVoiceEngine(
                         .orEmpty()
                     if (partial.isNotBlank()) {
                         _partialTranscript.value = partial
+                        onPartialWordsChanged(partial)
                     }
                 }
 
@@ -285,7 +377,7 @@ class AmeliaVoiceEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentRecognitionLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
             }
             recognizer.startListening(intent)
         } catch (_: Exception) {
@@ -314,13 +406,6 @@ class AmeliaVoiceEngine(
     fun destroy() {
         liveSessionActive = false
         stopPlaybackInternal()
-        mainHandler.post {
-            try {
-                speechRecognizer?.destroy()
-                speechRecognizer = null
-            } catch (_: Exception) {
-                // Ignore
-            }
-        }
+        releaseMicrophoneImmediately()
     }
 }

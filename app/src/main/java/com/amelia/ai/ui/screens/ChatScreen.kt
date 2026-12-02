@@ -1,6 +1,7 @@
 package com.amelia.ai.ui.screens
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,29 +28,41 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,21 +83,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.amelia.ai.data.ai.AiModelOption
+import com.amelia.ai.data.ai.AiProvider
+import com.amelia.ai.data.ai.AmeliaGifItem
 import com.amelia.ai.data.local.ChatMessageEntity
 import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
 import com.amelia.ai.ui.components.AmeliaModelPickerSheet
 import com.amelia.ai.ui.theme.AmeliaCallRed
+import com.amelia.ai.ui.theme.AmeliaWarningAmber
 import com.amelia.ai.ui.theme.LocalAmeliaColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -96,32 +119,64 @@ fun ChatScreen(
     isSending: Boolean,
     streamingReplyText: String = "",
     isGeneratingImage: Boolean,
+    isGeneratingVideo: Boolean = false,
     isListening: Boolean,
     hasAnyApiKey: Boolean,
     selectedModelId: String,
     selectedModelLabel: String,
     availableModels: List<AiModelOption>,
+    configuredProviders: Set<AiProvider> = emptySet(),
+    activeTtsProvider: String = "auto",
+    activeImageProvider: String = "auto",
+    activeVideoProvider: String = "auto",
     translateMode: Boolean,
+    privateMemoryEnabled: Boolean = false,
+    gifResults: List<AmeliaGifItem> = emptyList(),
+    isSearchingGifs: Boolean = false,
     onBack: () -> Unit,
     onSelectModel: (AiModelOption) -> Unit,
+    onOpenVoiceCall: () -> Unit = {},
     onOpenVideoCall: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenApiKeys: () -> Unit,
     onToggleTranslate: () -> Unit,
+    onTogglePrivateMemory: () -> Unit = {},
     onClearChat: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onOpenCodeViewer: (String, String) -> Unit,
     onSendMessage: (String, Uri?) -> Unit,
     onGenerateImage: (String) -> Unit,
+    onGenerateVideo: (String) -> Unit = {},
+    onSearchGifs: (String) -> Unit = {},
+    onSendGif: (AmeliaGifItem) -> Unit = {},
+    onSpeakMessage: (String) -> Unit = {},
     onTapMic: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
+    val context = LocalContext.current
     var pendingImageUri by remember { mutableStateOf<Uri?>(null) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     var showMakePictureDialog by remember { mutableStateOf(false) }
+    var showMakeVideoDialog by remember { mutableStateOf(false) }
+    var showGifSheet by remember { mutableStateOf(false) }
     var picturePrompt by remember { mutableStateOf("") }
+    var videoPrompt by remember { mutableStateOf("") }
+    var gifQuery by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    // Dedicated Coil ImageLoader with animated GIF support (API 28+ ImageDecoder, API 26-27 GifDecoder)
+    val gifImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -143,7 +198,7 @@ fun ChatScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
-        // Clean Top Bar: Back, avatar, Amelia + Online, ONLY Model Selector + Video Call icon beside it
+        // v5 Top Bar: ONLY Call options (Voice Call + Video Call) + Private Memory toggle. NO model selector here!
         Surface(
             color = colors.surfaceCard.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.7f))
@@ -181,52 +236,60 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(colors.onlineGreen)
+                                .background(if (privateMemoryEnabled) AmeliaWarningAmber else colors.onlineGreen)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
+                        val subtitle = when {
+                            privateMemoryEnabled && translateMode -> "Private · Translate"
+                            privateMemoryEnabled -> "Private chat · Not saved"
+                            translateMode -> "Online · Translate"
+                            else -> "Online · Shared memory"
+                        }
                         Text(
-                            text = if (translateMode) "Online · Translate" else "Online",
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.onlineGreen,
+                            color = if (privateMemoryEnabled) AmeliaWarningAmber else colors.onlineGreen,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Real model selector pill
-                Surface(
-                    modifier = Modifier
-                        .testTag("chat_model_picker")
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { showModelPicker = true },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.accentPurple.copy(alpha = 0.55f))
+                // Private memory quick toggle
+                IconButton(
+                    onClick = onTogglePrivateMemory,
+                    modifier = Modifier.testTag("chat_private_memory_toggle")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "✦ $selectedModelLabel",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.accentPink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "Pick model",
-                            tint = colors.accentPink,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (privateMemoryEnabled) Icons.Filled.Lock else Icons.Outlined.LockOpen,
+                        contentDescription = if (privateMemoryEnabled) "Private memory ON" else "Shared memory ON",
+                        tint = if (privateMemoryEnabled) AmeliaWarningAmber else colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Voice Call button
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("chat_voice_call_button")
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.cardBorder, CircleShape)
+                        .clickable(onClick = onOpenVoiceCall),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Call,
+                        contentDescription = "Voice call with Amelia",
+                        tint = colors.accentPink,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Video call icon right beside model selector
+                // Video Call button
                 Box(
                     modifier = Modifier
                         .size(38.dp)
@@ -246,12 +309,47 @@ fun ChatScreen(
             }
         }
 
-        // Single concise No-Key notice banner (never repeats long messages in chat)
+        // Private Memory indicator banner
+        if (privateMemoryEnabled) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clickable(onClick = onTogglePrivateMemory),
+                shape = RoundedCornerShape(12.dp),
+                color = AmeliaWarningAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, AmeliaWarningAmber.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = AmeliaWarningAmber,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Private Memory ON · Nothing in this chat is saved to main memory",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2
+                    )
+                }
+            }
+        }
+
+        // Single concise No-Key notice banner
         if (!hasAnyApiKey) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(14.dp),
                 color = colors.surfaceCard,
                 border = BorderStroke(1.dp, colors.accentPink.copy(alpha = 0.5f))
@@ -259,7 +357,7 @@ fun ChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -270,7 +368,7 @@ fun ChatScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Connect Firebase Gemini or add a free API key.",
+                        text = "Connect Firebase Gemini or add any API key (free Pollinations images already ready).",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
@@ -312,7 +410,7 @@ fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            AmeliaGlowingOrb(size = 76.dp)
+                            AmeliaGlowingOrb(size = 72.dp)
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = "Hello, $userName — how are you?",
@@ -321,7 +419,7 @@ fun ChatScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Talk to me in Hindi or English, tap + for pictures, translate, memory, or tasks.",
+                                text = "Switch models anytime beside + below. All chat models share the same main memory unless Private Memory is ON.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -363,7 +461,9 @@ fun ChatScreen(
             items(messages, key = { it.id }) { msg ->
                 ChatBubbleItem(
                     message = msg,
+                    imageLoader = gifImageLoader,
                     onOpenCodeViewer = onOpenCodeViewer,
+                    onSpeakMessage = { onSpeakMessage(msg.content) },
                     onDeleteMessage = { onDeleteMessage(msg.id) }
                 )
             }
@@ -394,7 +494,7 @@ fun ChatScreen(
                         }
                     }
                 }
-            } else if (isSending || isGeneratingImage) {
+            } else if (isSending || isGeneratingImage || isGeneratingVideo) {
                 item {
                     Row(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -406,8 +506,13 @@ fun ChatScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
+                        val statusLabel = when {
+                            isGeneratingVideo -> "Amelia is submitting your AI video…"
+                            isGeneratingImage -> "Amelia is creating your picture…"
+                            else -> "Amelia is typing…"
+                        }
                         Text(
-                            text = if (isGeneratingImage) "Amelia is creating your picture…" else "Amelia is typing…",
+                            text = statusLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -426,6 +531,7 @@ fun ChatScreen(
             ) {
                 AsyncImage(
                     model = pendingImageUri,
+                    imageLoader = gifImageLoader,
                     contentDescription = "Selected photo",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -450,7 +556,7 @@ fun ChatScreen(
             }
         }
 
-        // Clean Input Row sitting flush above keyboard (zero blank gap!)
+        // v5 Bottom Input Bar: + button, Model Selector button right beside +, single-line input, Mic, Send (zero keyboard gap)
         Surface(
             color = colors.surfaceCard,
             border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.8f))
@@ -458,14 +564,14 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // + button opens Muse-style tools menu
+                // + button opens tools menu
                 IconButton(
                     onClick = { showPlusMenu = true },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .testTag("chat_plus_button")
                 ) {
                     Icon(
@@ -475,7 +581,44 @@ fun ChatScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
+
+                // Model Selector button right beside + at the bottom
+                Surface(
+                    modifier = Modifier
+                        .testTag("chat_model_picker")
+                        .widthIn(max = 112.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { showModelPicker = true },
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.accentPurple.copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "✦ $selectedModelLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            ),
+                            color = colors.accentPink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Pick AI model",
+                            tint = colors.accentPink,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 // Clean text box with single-line "Message Amelia..." placeholder
                 Box(
@@ -484,7 +627,7 @@ fun ChatScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(colors.surfaceElevated)
                         .border(1.dp, colors.cardBorder, RoundedCornerShape(22.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (draftText.isEmpty()) {
@@ -508,12 +651,12 @@ fun ChatScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 IconButton(
                     onClick = onTapMic,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .testTag("chat_mic_button")
                 ) {
                     Icon(
@@ -525,17 +668,15 @@ fun ChatScreen(
 
                 Spacer(modifier = Modifier.width(2.dp))
 
-                val canSend = (draftText.isNotBlank() || pendingImageUri != null) && !isSending && !isGeneratingImage
+                val canSend = (draftText.isNotBlank() || pendingImageUri != null) && !isSending && !isGeneratingImage && !isGeneratingVideo
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .testTag("chat_send_button")
                         .clip(CircleShape)
                         .background(
                             if (canSend) colors.primaryGradient
-                            else androidx.compose.ui.graphics.Brush.linearGradient(
-                                listOf(colors.cardBorder, colors.cardBorder)
-                            )
+                            else Brush.linearGradient(listOf(colors.cardBorder, colors.cardBorder))
                         )
                         .clickable(enabled = canSend) {
                             val textToSend = draftText.trim()
@@ -550,24 +691,28 @@ fun ChatScreen(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send",
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
         }
     }
 
-    // Model Picker Bottom Sheet
+    // Grouped Universal Model Picker Bottom Sheet
     if (showModelPicker) {
         AmeliaModelPickerSheet(
             models = availableModels,
             selectedModelId = selectedModelId,
+            configuredProviders = configuredProviders,
+            activeTtsProvider = activeTtsProvider,
+            activeImageProvider = activeImageProvider,
+            activeVideoProvider = activeVideoProvider,
             onSelectModel = onSelectModel,
             onDismiss = { showModelPicker = false }
         )
     }
 
-    // Muse-style + Menu Bottom Sheet
+    // + Tools Bottom Sheet
     if (showPlusMenu) {
         ModalBottomSheet(
             onDismissRequest = { showPlusMenu = false },
@@ -577,12 +722,13 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Chat Tools",
+                    text = "Chat Tools & Media",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary
                 )
@@ -600,11 +746,43 @@ fun ChatScreen(
                 PlusMenuRow(
                     icon = Icons.Filled.Brush,
                     title = "Make a picture",
-                    subtitle = "Generate an AI picture inside Amelia",
+                    subtitle = "Free Pollinations (no key) · Firebase · Cloudflare · HF · fal · Stability",
                     onClick = {
                         showPlusMenu = false
                         picturePrompt = ""
                         showMakePictureDialog = true
+                    }
+                )
+                PlusMenuRow(
+                    icon = Icons.Filled.MovieCreation,
+                    title = "Generate a video",
+                    subtitle = "Luma · Hailuo · fal.ai · Replicate · Kling (Free credits / Paid)",
+                    onClick = {
+                        showPlusMenu = false
+                        videoPrompt = ""
+                        showMakeVideoDialog = true
+                    }
+                )
+                PlusMenuRow(
+                    icon = Icons.Filled.GifBox,
+                    title = "Send a GIF",
+                    subtitle = "Search GIPHY / Tenor or free animated reactions",
+                    onClick = {
+                        showPlusMenu = false
+                        showGifSheet = true
+                        if (gifResults.isEmpty()) {
+                            onSearchGifs("happy")
+                        }
+                    }
+                )
+                PlusMenuRow(
+                    icon = if (privateMemoryEnabled) Icons.Filled.Lock else Icons.Outlined.LockOpen,
+                    title = if (privateMemoryEnabled) "Private Memory (ON)" else "Private Memory (OFF)",
+                    subtitle = if (privateMemoryEnabled) "Nothing here is saved to main memory" else "Turn ON for private chat with zero memory saving",
+                    highlight = privateMemoryEnabled,
+                    onClick = {
+                        showPlusMenu = false
+                        onTogglePrivateMemory()
                     }
                 )
                 PlusMenuRow(
@@ -620,7 +798,7 @@ fun ChatScreen(
                 PlusMenuRow(
                     icon = Icons.Filled.Psychology,
                     title = "Memory",
-                    subtitle = "View or edit what Amelia remembers",
+                    subtitle = "View or edit shared main memory",
                     onClick = {
                         showPlusMenu = false
                         onOpenMemory()
@@ -648,6 +826,141 @@ fun ChatScreen(
         }
     }
 
+    // GIF Picker Bottom Sheet
+    if (showGifSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showGifSheet = false },
+            containerColor = colors.surfaceCard,
+            contentColor = colors.textPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Send an Animated GIF",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = gifQuery,
+                        onValueChange = { gifQuery = it },
+                        placeholder = { Text("Search happy, hug, hi, funny...") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onSearchGifs(gifQuery.ifBlank { "happy" }) },
+                        shape = CircleShape,
+                        color = colors.accentPink
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Search, contentDescription = "Search GIFs", tint = Color.White)
+                        }
+                    }
+                }
+
+                // Quick reaction chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("happy", "wave hi", "excited", "heart", "laughing", "coding").forEach { tag ->
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    gifQuery = tag
+                                    onSearchGifs(tag)
+                                },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.cardBorder)
+                        ) {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (isSearchingGifs) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = colors.accentPink)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(gifResults) { item ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(115.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceElevated)
+                                    .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        showGifSheet = false
+                                        onSendGif(item)
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = item.previewUrl,
+                                    imageLoader = gifImageLoader,
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.52f))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "${item.title} · ${item.source}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Make a Picture Prompt Dialog
     if (showMakePictureDialog) {
         AlertDialog(
@@ -666,7 +979,7 @@ fun ChatScreen(
             text = {
                 Column {
                     Text(
-                        text = "Describe the image you want Amelia to create (uses Firebase Gemini or your Gemini key slot).",
+                        text = "Uses your active image provider or Pollinations (Free, no key needed).",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -701,6 +1014,60 @@ fun ChatScreen(
             }
         )
     }
+
+    // Make a Video Prompt Dialog (honest Free credits / Paid notice)
+    if (showMakeVideoDialog) {
+        AlertDialog(
+            onDismissRequest = { showMakeVideoDialog = false },
+            containerColor = colors.surfaceCard,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.MovieCreation,
+                    contentDescription = null,
+                    tint = colors.accentPurple
+                )
+            },
+            title = { Text("Generate AI Video") },
+            text = {
+                Column {
+                    Text(
+                        text = "Uses Luma, Hailuo, fal.ai, Replicate, or Kling via your encrypted key slots. Video APIs use free credits or paid billing (not unlimited free).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = videoPrompt,
+                        onValueChange = { videoPrompt = it },
+                        placeholder = { Text("A glowing cherry blossom street in slow motion") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val p = videoPrompt.trim()
+                        if (p.isNotBlank()) {
+                            showMakeVideoDialog = false
+                            onGenerateVideo(p)
+                        }
+                    }
+                ) {
+                    Text("Generate", color = colors.accentPink, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMakeVideoDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -730,7 +1097,10 @@ private fun PlusMenuRow(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(if (highlight) colors.primaryGradient else androidx.compose.ui.graphics.Brush.linearGradient(listOf(colors.surfaceCard, colors.surfaceCard))),
+                .background(
+                    if (highlight) colors.primaryGradient
+                    else Brush.linearGradient(listOf(colors.surfaceCard, colors.surfaceCard))
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -761,7 +1131,9 @@ private fun PlusMenuRow(
 @Composable
 private fun ChatBubbleItem(
     message: ChatMessageEntity,
+    imageLoader: ImageLoader,
     onOpenCodeViewer: (String, String) -> Unit,
+    onSpeakMessage: () -> Unit,
     onDeleteMessage: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
@@ -803,8 +1175,13 @@ private fun ChatBubbleItem(
                 Column {
                     if (!message.imageUri.isNullOrBlank()) {
                         AsyncImage(
-                            model = Uri.parse(message.imageUri),
-                            contentDescription = "Chat image",
+                            model = if (message.imageUri.startsWith("http", ignoreCase = true)) {
+                                message.imageUri
+                            } else {
+                                Uri.parse(message.imageUri)
+                            },
+                            imageLoader = imageLoader,
+                            contentDescription = "Chat media",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -858,9 +1235,9 @@ private fun ChatBubbleItem(
             }
 
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!isUser && !message.modelUsed.isNullOrBlank()) {
                     Text(
@@ -868,6 +1245,28 @@ private fun ChatBubbleItem(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
+                }
+                if (!isUser && message.content.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onSpeakMessage)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Listen to message",
+                            tint = colors.accentPink,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "Listen",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPink
+                        )
+                    }
                 }
                 Text(
                     text = "Delete",

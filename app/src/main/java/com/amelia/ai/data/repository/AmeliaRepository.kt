@@ -6,11 +6,15 @@ import com.amelia.ai.data.ai.AiModelOption
 import com.amelia.ai.data.ai.AiProvider
 import com.amelia.ai.data.ai.AmeliaAiClient
 import com.amelia.ai.data.ai.AmeliaAiReply
+import com.amelia.ai.data.ai.AmeliaGifItem
 import com.amelia.ai.data.ai.AmeliaImageResult
+import com.amelia.ai.data.ai.AmeliaVideoResult
 import com.amelia.ai.data.ai.FirebaseSetupTracker
 import com.amelia.ai.data.ai.KeyImportParser
 import com.amelia.ai.data.ai.KeyImportResult
 import com.amelia.ai.data.ai.ModelCatalog
+import com.amelia.ai.data.ai.ModelJob
+import com.amelia.ai.data.ai.ProviderCategory
 import com.amelia.ai.data.ai.VoiceAudioResult
 import com.amelia.ai.data.local.AmeliaDatabase
 import com.amelia.ai.data.local.ApiKeySlotEntity
@@ -55,14 +59,27 @@ class AmeliaRepository(
             val provider = AiProvider.fromId(slot.provider)
             val key = "${provider.id}:${slot.modelName.lowercase()}"
             if (existingIds.add(key)) {
+                val job = when (provider.category) {
+                    ProviderCategory.VOICE_TTS -> ModelJob.VOICE_TTS
+                    ProviderCategory.IMAGE -> ModelJob.IMAGE
+                    ProviderCategory.VIDEO -> ModelJob.VIDEO
+                    ProviderCategory.GIF_MEDIA -> ModelJob.GIF_MEDIA
+                    ProviderCategory.CHAT -> if (slot.modelName.contains("code", true) || slot.modelName.contains("r1", true)) {
+                        ModelJob.CODING
+                    } else {
+                        ModelJob.TALKING
+                    }
+                }
                 builtIns.add(
                     AiModelOption(
                         provider = provider,
                         modelId = slot.modelName,
                         shortPillLabel = ModelCatalog.shortLabelFor(slot.modelName),
                         displayName = "${slot.label} · ${slot.modelName}",
+                        job = job,
+                        pricingTier = provider.pricingTier,
                         supportsVision = provider == AiProvider.GEMINI || provider == AiProvider.FIREBASE_GEMINI,
-                        badge = "Imported · Free",
+                        badge = "Slot #${slot.slotIndex}",
                         customBaseUrl = slot.baseUrl
                     )
                 )
@@ -89,6 +106,7 @@ class AmeliaRepository(
         onPartialText: ((String) -> Unit)? = null
     ): AmeliaAiReply {
         val settings = settingsFlow.first()
+        preferences.markLastInteraction()
         val recent = chatDao.getRecentMessages(6).reversed()
 
         if (!isAnyAiBackendReady()) {
@@ -106,11 +124,14 @@ class AmeliaRepository(
             )
         )
 
-        if (settings.longTermMemoryEnabled) {
+        // Private Memory option: when ON, NOTHING from this chat is saved into main memory!
+        val allowMemoryWrite = settings.longTermMemoryEnabled && !settings.privateMemoryChatEnabled
+        if (allowMemoryWrite) {
             maybeDistillMemory(userMessage)
         }
 
-        val topMemories = if (settings.longTermMemoryEnabled) {
+        // All chat/coding models share the exact same main memory unless Private Memory is ON.
+        val topMemories = if (settings.longTermMemoryEnabled && !settings.privateMemoryChatEnabled) {
             memoryDao.getTopNotes(12)
         } else {
             emptyList()
@@ -121,6 +142,7 @@ class AmeliaRepository(
             userMessage = userMessage,
             preferredProvider = AiProvider.fromId(settings.selectedProvider),
             preferredModelId = settings.selectedModel,
+            routingMode = settings.providerRoutingMode,
             memoryNotes = topMemories,
             recentMessages = recent,
             imageBitmap = imageBitmap,
@@ -132,13 +154,18 @@ class AmeliaRepository(
         )
 
         if (!reply.isMissingKeyNotice) {
+            val tag = if (settings.privateMemoryChatEnabled) {
+                "${reply.modelUsed.ifBlank { "Amelia" }} · Private"
+            } else {
+                reply.modelUsed.ifBlank { null }
+            }
             chatDao.insert(
                 ChatMessageEntity(
                     role = "amelia",
                     content = reply.text,
                     codeLanguage = reply.extractedCode?.language,
                     codeContent = reply.extractedCode?.code,
-                    modelUsed = reply.modelUsed.ifBlank { null }
+                    modelUsed = tag
                 )
             )
         }
@@ -157,14 +184,13 @@ class AmeliaRepository(
         return reply
     }
 
-    suspend fun synthesizeVoicePcm(text: String): VoiceAudioResult {
+    suspend fun synthesizeVoice(text: String): VoiceAudioResult {
         val settings = settingsFlow.first()
-        val preferFirebase = AiProvider.fromId(settings.selectedProvider) == AiProvider.FIREBASE_GEMINI ||
-            FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini
-        return aiClient.synthesizeVoicePcm(
+        return aiClient.synthesizeVoice(
             text = text,
             voiceName = settings.selectedVoiceName.ifBlank { "Aoede" },
-            preferFirebase = preferFirebase
+            routingMode = settings.providerRoutingMode,
+            preferredTtsProvider = settings.preferredTtsProvider
         )
     }
 
@@ -173,12 +199,7 @@ class AmeliaRepository(
         if (cleanPrompt.isBlank()) {
             return AmeliaImageResult(caption = "Tell me what picture you'd like me to make.")
         }
-        if (!isAnyAiBackendReady()) {
-            return AmeliaImageResult(
-                caption = "Connect Firebase Gemini or add a Gemini key in Settings to make pictures.",
-                isMissingKeyNotice = true
-            )
-        }
+        preferences.markLastInteraction()
 
         chatDao.insert(
             ChatMessageEntity(
@@ -188,10 +209,12 @@ class AmeliaRepository(
         )
 
         val settings = settingsFlow.first()
-        val preferFirebase = AiProvider.fromId(settings.selectedProvider) == AiProvider.FIREBASE_GEMINI ||
-            FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini
-
-        val result = aiClient.generateImage(context, cleanPrompt, preferFirebase = preferFirebase)
+        val result = aiClient.generateImage(
+            context = context,
+            prompt = cleanPrompt,
+            routingMode = settings.providerRoutingMode,
+            preferredImageProvider = settings.preferredImageProvider
+        )
         if (!result.isMissingKeyNotice) {
             chatDao.insert(
                 ChatMessageEntity(
@@ -203,6 +226,66 @@ class AmeliaRepository(
             )
         }
         return result
+    }
+
+    suspend fun generateVideoWithAmelia(prompt: String): AmeliaVideoResult {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) {
+            return AmeliaVideoResult(statusText = "Tell me what video scene you want to make.")
+        }
+        preferences.markLastInteraction()
+
+        chatDao.insert(
+            ChatMessageEntity(
+                role = "user",
+                content = "Generate a video: $cleanPrompt"
+            )
+        )
+
+        val settings = settingsFlow.first()
+        val result = aiClient.generateVideo(
+            prompt = cleanPrompt,
+            preferredVideoProvider = settings.preferredVideoProvider
+        )
+        val content = if (!result.videoUrl.isNullOrBlank()) {
+            "${result.statusText}\n${result.videoUrl}"
+        } else {
+            result.statusText
+        }
+        chatDao.insert(
+            ChatMessageEntity(
+                role = "amelia",
+                content = content,
+                modelUsed = result.modelUsed.ifBlank { "Video Router" }
+            )
+        )
+        return result
+    }
+
+    suspend fun searchGifs(query: String): List<AmeliaGifItem> = aiClient.searchGifs(query)
+
+    suspend fun insertGifMessage(gif: AmeliaGifItem, fromUser: Boolean = true) {
+        preferences.markLastInteraction()
+        chatDao.insert(
+            ChatMessageEntity(
+                role = if (fromUser) "user" else "amelia",
+                content = gif.title.ifBlank { "GIF" },
+                imageUri = gif.fullUrl,
+                modelUsed = if (fromUser) null else gif.source
+            )
+        )
+    }
+
+    suspend fun insertCaringCheckInMessage(message: String) {
+        val clean = message.trim()
+        if (clean.isBlank()) return
+        chatDao.insert(
+            ChatMessageEntity(
+                role = "amelia",
+                content = clean,
+                modelUsed = "Amelia Check-in"
+            )
+        )
     }
 
     suspend fun deleteLastMessage(): Boolean = chatDao.deleteLastMessage() > 0

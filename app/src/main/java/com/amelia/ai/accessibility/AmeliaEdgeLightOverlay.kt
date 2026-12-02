@@ -58,6 +58,12 @@ class AmeliaEdgeLightOverlay(private val context: Context) {
         }
     }
 
+    fun updateLiveCaption(text: String) {
+        mainHandler.post {
+            edgeView?.setLiveCaption(text)
+        }
+    }
+
     fun hideImmediately() {
         setState(EdgeLightState.OFF)
     }
@@ -114,8 +120,24 @@ class AmeliaEdgeLightOverlay(private val context: Context) {
             strokeWidth = borderStrokePx
         }
 
+        private val captionBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(205, 18, 14, 30)
+            style = Paint.Style.FILL
+        }
+        private val captionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(210, 244, 114, 182)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f * density
+        }
+        private val captionTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13.5f * density
+            textAlign = Paint.Align.CENTER
+        }
+
         private var isSpeaking = false
         private var speechAmplitude = 0f
+        private var liveCaption = ""
         private var phase = 0f
 
         private val pink = Color.parseColor("#F472B6")
@@ -146,6 +168,11 @@ class AmeliaEdgeLightOverlay(private val context: Context) {
 
         fun setSpeechAmplitude(amp: Float) {
             speechAmplitude = amp
+            invalidate()
+        }
+
+        fun setLiveCaption(text: String) {
+            liveCaption = text.trim().take(72)
             invalidate()
         }
 
@@ -228,6 +255,21 @@ class AmeliaEdgeLightOverlay(private val context: Context) {
                 corner,
                 rimPaint
             )
+
+            if (liveCaption.isNotBlank()) {
+                val displayText = "🎙 $liveCaption"
+                val textWidth = captionTextPaint.measureText(displayText)
+                val maxPillW = w * 0.84f
+                val pillW = (textWidth + 32f * density).coerceAtMost(maxPillW)
+                val pillH = 34f * density
+                val left = (w - pillW) / 2f
+                val top = 46f * density
+                val pillRadius = pillH / 2f
+                canvas.drawRoundRect(left, top, left + pillW, top + pillH, pillRadius, pillRadius, captionBgPaint)
+                canvas.drawRoundRect(left, top, left + pillW, top + pillH, pillRadius, pillRadius, captionBorderPaint)
+                val baseline = top + pillH * 0.64f
+                canvas.drawText(displayText, w / 2f, baseline, captionTextPaint)
+            }
         }
     }
 }

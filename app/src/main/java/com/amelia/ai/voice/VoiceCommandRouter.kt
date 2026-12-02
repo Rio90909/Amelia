@@ -24,7 +24,9 @@ data class VoiceActionResult(
     val deleteLastMessage: Boolean = false,
     val deleteOneWordInApp: Boolean = false,
     val deleteOneLetterInApp: Boolean = false,
-    val generateImagePrompt: String? = null
+    val generateImagePrompt: String? = null,
+    val generateVideoPrompt: String? = null,
+    val gifQuery: String? = null
 )
 
 /**
@@ -40,11 +42,11 @@ class VoiceCommandRouter(private val context: Context) {
         val lower = text.lowercase()
         if (lower.isBlank()) return VoiceActionResult(handled = false)
 
-        // 0. End active live session
-        if (lower in listOf("end session", "stop session", "stop live session", "end live session", "bye amelia", "session band karo", "live band karo")) {
+        // 0. End active live session (including "okay bye bye" & all bye-bye phrases!)
+        if (isByeByeStopPhrase(lower)) {
             return VoiceActionResult(
                 handled = true,
-                ameliaReply = "Okay $userName, ending our live session now. Tap the mic anytime!",
+                ameliaReply = "Bye bye $userName! Stopping live listening now — tap the mic anytime.",
                 endLiveSession = true
             )
         }
@@ -55,7 +57,25 @@ class VoiceCommandRouter(private val context: Context) {
             return executeChainedSteps(chainedParts, userName)
         }
 
-        // 2. Make a picture / image generation
+        // 2a. Make a video
+        extractVideoPrompt(text)?.let { prompt ->
+            return VoiceActionResult(
+                handled = true,
+                ameliaReply = "Checking your video provider to create that clip, $userName!",
+                generateVideoPrompt = prompt
+            )
+        }
+
+        // 2b. Send a GIF
+        extractGifQuery(text)?.let { q ->
+            return VoiceActionResult(
+                handled = true,
+                ameliaReply = "Finding a $q GIF for you, $userName!",
+                gifQuery = q
+            )
+        }
+
+        // 2c. Make a picture / image generation
         extractImagePrompt(text)?.let { prompt ->
             return VoiceActionResult(
                 handled = true,
@@ -271,6 +291,39 @@ class VoiceCommandRouter(private val context: Context) {
             }
         }
         return null
+    }
+
+    private fun extractVideoPrompt(text: String): String? {
+        val match = Regex(
+            "^(?:make|generate|create)\\s+(?:me\\s+)?(?:a\\s+)?video\\s+(?:of\\s+)?(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(text.trim()) ?: return null
+        return match.groupValues[1].trim().takeIf { it.length >= 2 }
+    }
+
+    private fun extractGifQuery(text: String): String? {
+        val match = Regex(
+            "^(?:send|find|show)\\s+(?:me\\s+)?(?:a\\s+)?gif\\s+(?:of\\s+|for\\s+)?(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(text.trim()) ?: return null
+        return match.groupValues[1].trim().takeIf { it.length >= 2 }
+    }
+
+    companion object {
+        fun isByeByeStopPhrase(raw: String): Boolean {
+            val clean = raw.trim().lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+            if (clean in setOf(
+                    "end session", "stop session", "stop live session", "end live session",
+                    "stop listening", "bye", "bye bye", "ok bye", "okay bye",
+                    "ok bye bye", "okay bye bye", "bye amelia", "bye bye amelia",
+                    "okay bye amelia", "ok bye amelia", "goodbye", "good bye",
+                    "goodbye amelia", "good bye amelia", "alvida", "alvida amelia",
+                    "session band karo", "live band karo"
+                )
+            ) return true
+            return Regex("\\b(okay|ok)?\\s*bye\\s+bye\\b|\\bgood\\s*bye\\s+amelia\\b|\\balvida\\s+amelia\\b|\\bstop\\s+listening\\b")
+                .containsMatchIn(clean)
+        }
     }
 
     private fun parseSendMessageCommand(text: String): Pair<String, String>? {

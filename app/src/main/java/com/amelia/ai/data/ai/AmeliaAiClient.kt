@@ -2,8 +2,6 @@ package com.amelia.ai.data.ai
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
-import android.util.Base64
 import com.amelia.ai.data.local.ApiKeySlotDao
 import com.amelia.ai.data.local.ChatMessageEntity
 import com.amelia.ai.data.local.MemoryNoteEntity
@@ -17,7 +15,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
@@ -40,6 +37,9 @@ data class AmeliaAiReply(
 data class VoiceAudioResult(
     val pcmBytes: ByteArray? = null,
     val sampleRateHz: Int = 24000,
+    val encodedAudioBytes: ByteArray? = null,
+    val encodedMimeType: String = "audio/mpeg",
+    val providerUsed: String = "",
     val isMissingGeminiKey: Boolean = false,
     val errorMessage: String? = null
 )
@@ -62,6 +62,7 @@ class AmeliaAiClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private val mediaRouter = AmeliaMediaRouter(apiKeySlotDao, httpClient, firebaseClient)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun generateReply(
@@ -69,6 +70,7 @@ class AmeliaAiClient(
         userMessage: String,
         preferredProvider: AiProvider,
         preferredModelId: String,
+        routingMode: String = "universal",
         memoryNotes: List<MemoryNoteEntity>,
         recentMessages: List<ChatMessageEntity>,
         imageBitmap: Bitmap? = null,
@@ -86,20 +88,33 @@ class AmeliaAiClient(
         )
 
         val today = LocalDate.now().toString()
-        val allSlots = apiKeySlotDao.getAllSlotsOnce()
-            .filter {
-                it.isEnabled &&
-                    AiProvider.fromId(it.provider) != AiProvider.FIREBASE_GEMINI &&
-                    ApiKeyCrypto.decrypt(it.apiKey).isNotBlank()
+        val chatSlots = apiKeySlotDao.getAllSlotsOnce()
+            .filter { slot ->
+                val prov = AiProvider.fromId(slot.provider)
+                slot.isEnabled &&
+                    prov.category == ProviderCategory.CHAT &&
+                    prov != AiProvider.FIREBASE_GEMINI &&
+                    (routingMode != "gemini_only" || prov == AiProvider.GEMINI) &&
+                    ApiKeyCrypto.decrypt(slot.apiKey).isNotBlank()
             }
 
         val firebaseSetup = FirebaseSetupTracker.status.value
 
-        // 1. Native Firebase AI Logic path (default & whenever selected, or when no API key slots exist)
-        if (preferredProvider == AiProvider.FIREBASE_GEMINI || (allSlots.isEmpty() && firebaseSetup.canUseNativeFirebaseGemini)) {
+        val shouldTryFirebase = routingMode != "custom_keys" && (
+            preferredProvider == AiProvider.FIREBASE_GEMINI ||
+                preferredProvider.category != ProviderCategory.CHAT ||
+                (chatSlots.isEmpty() && firebaseSetup.canUseNativeFirebaseGemini)
+            )
+
+        if (shouldTryFirebase) {
             if (firebaseSetup.canUseNativeFirebaseGemini) {
+                val modelForFirebase = if (preferredProvider == AiProvider.FIREBASE_GEMINI) {
+                    preferredModelId
+                } else {
+                    FirebaseAiLogicClient.DEFAULT_CHAT_MODEL
+                }
                 val fbResult = firebaseClient.generateReply(
-                    modelName = preferredModelId,
+                    modelName = modelForFirebase,
                     systemPrompt = systemPrompt,
                     recentMessages = recentMessages,
                     userMessage = userMessage,
@@ -119,8 +134,7 @@ class AmeliaAiClient(
                 } else {
                     val err = fbResult.exceptionOrNull()
                     if (err is CancellationException) throw err
-                    // If the user explicitly chose Firebase Gemini and has no backup slots, surface the real error transparently
-                    if (allSlots.isEmpty()) {
+                    if (chatSlots.isEmpty()) {
                         val reason = err?.localizedMessage ?: "Firebase Gemini request failed."
                         return@withContext AmeliaAiReply(
                             text = "Firebase Gemini couldn't reply right now: $reason",
@@ -128,9 +142,8 @@ class AmeliaAiClient(
                             errorDetail = reason
                         )
                     }
-                    // Otherwise fall through to user's encrypted API key slots seamlessly!
                 }
-            } else if (allSlots.isEmpty()) {
+            } else if (chatSlots.isEmpty()) {
                 return@withContext AmeliaAiReply(
                     text = firebaseSetup.detailMessage,
                     isMissingKeyNotice = true,
@@ -139,21 +152,20 @@ class AmeliaAiClient(
             }
         }
 
-        // 2. User-supplied 50 encrypted API key slots with automatic rotation
-        if (allSlots.isEmpty()) {
+        if (chatSlots.isEmpty()) {
             return@withContext AmeliaAiReply(
                 text = "Connect Firebase Gemini or add a free API key in Settings.",
                 isMissingKeyNotice = true
             )
         }
 
-        val activeForPreferred = allSlots.filter {
+        val activeForPreferred = chatSlots.filter {
             AiProvider.fromId(it.provider) == preferredProvider && it.dailyExhaustedDate != today
         }
-        val activeOther = allSlots.filter {
+        val activeOther = chatSlots.filter {
             AiProvider.fromId(it.provider) != preferredProvider && it.dailyExhaustedDate != today
         }
-        val candidateSlots = (activeForPreferred + activeOther).ifEmpty { allSlots }
+        val candidateSlots = (activeForPreferred + activeOther).ifEmpty { chatSlots }
 
         var lastErrorMsg = ""
         var firstFailedSlot: Int? = null
@@ -198,7 +210,7 @@ class AmeliaAiClient(
                 return@withContext AmeliaAiReply(
                     text = cleaned,
                     extractedCode = code,
-                    modelUsed = modelToUse,
+                    modelUsed = "$modelToUse · ${slotProvider.displayName.substringBefore(" ")}",
                     rotatedFromSlot = firstFailedSlot,
                     activeSlotIndex = slot.slotIndex
                 )
@@ -218,180 +230,31 @@ class AmeliaAiClient(
         val fallbackMsg = if (isHindi) {
             "अभी सभी API keys की limit पूरी हो गई है या नेटवर्क धीमा है ($lastErrorMsg)। Firebase Gemini चुनें या Settings में नया key जोड़ें।"
         } else {
-            "All API key slots hit their limit or failed ($lastErrorMsg). Switch to Firebase Gemini (Native) or add another free key slot in Settings."
+            "All API key slots hit their limit or failed ($lastErrorMsg). Switch to Firebase Gemini (Native) or add another key slot in Settings."
         }
         AmeliaAiReply(text = fallbackMsg, errorDetail = lastErrorMsg)
     }
 
-    /**
-     * Synthesizes natural spoken audio via Firebase AI Logic TTS first (when connected),
-     * or via user's encrypted Gemini API key slots (x-goog-api-key header).
-     * Never falls back to phone Google TTS.
-     */
-    suspend fun synthesizeVoicePcm(
+    suspend fun synthesizeVoice(
         text: String,
         voiceName: String = "Aoede",
-        preferFirebase: Boolean = true
-    ): VoiceAudioResult = withContext(Dispatchers.IO) {
-        val speakText = text.trim()
-            .replace(Regex("```[\\s\\S]*?```"), "I shared the code for you.")
-            .replace(Regex("[*_`#]+"), "")
-            .take(500)
-            .trim()
-        if (speakText.isBlank()) {
-            return@withContext VoiceAudioResult(errorMessage = "Nothing to speak")
-        }
+        routingMode: String = "universal",
+        preferredTtsProvider: String = "auto"
+    ): VoiceAudioResult = mediaRouter.synthesizeVoice(text, voiceName, routingMode, preferredTtsProvider)
 
-        val cleanVoice = voiceName.ifBlank { "Aoede" }
-
-        // 1. Try Firebase AI Logic native TTS first when Firebase + App Check are ready
-        if (preferFirebase && FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini) {
-            val fbAudio = firebaseClient.synthesizeVoicePcm(speakText, cleanVoice)
-            if (fbAudio.isSuccess) {
-                return@withContext VoiceAudioResult(
-                    pcmBytes = fbAudio.getOrThrow(),
-                    sampleRateHz = 24000
-                )
-            }
-        }
-
-        // 2. Fallback to user's encrypted Gemini API key slots if configured
-        val today = LocalDate.now().toString()
-        val geminiSlots = apiKeySlotDao.getAllSlotsOnce()
-            .filter {
-                it.isEnabled &&
-                    AiProvider.fromId(it.provider) == AiProvider.GEMINI &&
-                    ApiKeyCrypto.decrypt(it.apiKey).isNotBlank()
-            }
-
-        if (geminiSlots.isEmpty()) {
-            val fbStatus = FirebaseSetupTracker.status.value
-            val msg = if (fbStatus.canUseNativeFirebaseGemini) {
-                "API voice wasn't available for that reply — showing text."
-            } else {
-                "Connect Firebase Gemini or add a Gemini key in Settings for Amelia's API voice."
-            }
-            return@withContext VoiceAudioResult(
-                isMissingGeminiKey = !fbStatus.canUseNativeFirebaseGemini,
-                errorMessage = msg
-            )
-        }
-
-        val orderedSlots = (geminiSlots.filter { it.dailyExhaustedDate != today } +
-            geminiSlots.filter { it.dailyExhaustedDate == today }).distinctBy { it.slotIndex }
-
-        var lastError = "API voice unavailable right now."
-        for (slot in orderedSlots) {
-            val plainKey = ApiKeyCrypto.decrypt(slot.apiKey)
-            if (plainKey.isBlank()) continue
-            try {
-                val pcm = callGeminiTtsApi(
-                    apiKey = plainKey,
-                    text = speakText,
-                    voiceName = cleanVoice
-                )
-                apiKeySlotDao.markUsed(slot.slotIndex)
-                return@withContext VoiceAudioResult(pcmBytes = pcm, sampleRateHz = 24000)
-            } catch (quota: QuotaExhaustedException) {
-                apiKeySlotDao.markExhausted(slot.slotIndex, today, quota.message ?: "Voice quota reached")
-                lastError = quota.message ?: "Voice quota reached"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e.message ?: "Voice connection issue"
-            }
-        }
-
-        VoiceAudioResult(errorMessage = lastError)
-    }
-
-    /**
-     * Generates a picture via Firebase AI Logic (`gemini-nano-banana-2.1`) first when ready,
-     * or falls back to user's encrypted Gemini API key slots. Never mocks images.
-     */
     suspend fun generateImage(
         context: Context,
         prompt: String,
-        preferFirebase: Boolean = true
-    ): AmeliaImageResult = withContext(Dispatchers.IO) {
-        val cleanPrompt = prompt.trim()
-        if (cleanPrompt.isBlank()) {
-            return@withContext AmeliaImageResult(caption = "Tell me what picture you want me to make!")
-        }
+        routingMode: String = "universal",
+        preferredImageProvider: String = "auto"
+    ): AmeliaImageResult = mediaRouter.generateImage(context, prompt, routingMode, preferredImageProvider)
 
-        var firebaseError: String? = null
-        if (preferFirebase && FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini) {
-            val fbRes = firebaseClient.generateImage(context, cleanPrompt)
-            if (fbRes.isSuccess) {
-                return@withContext fbRes.getOrThrow()
-            } else {
-                val err = fbRes.exceptionOrNull()
-                if (err is CancellationException) throw err
-                firebaseError = err?.localizedMessage
-            }
-        }
+    suspend fun generateVideo(
+        prompt: String,
+        preferredVideoProvider: String = "auto"
+    ): AmeliaVideoResult = mediaRouter.generateVideo(prompt, preferredVideoProvider)
 
-        val today = LocalDate.now().toString()
-        val geminiSlots = apiKeySlotDao.getAllSlotsOnce()
-            .filter {
-                it.isEnabled &&
-                    AiProvider.fromId(it.provider) == AiProvider.GEMINI &&
-                    ApiKeyCrypto.decrypt(it.apiKey).isNotBlank()
-            }
-
-        if (geminiSlots.isEmpty()) {
-            return@withContext if (firebaseError != null) {
-                AmeliaImageResult(caption = "Couldn't generate that picture via Firebase Gemini ($firebaseError).")
-            } else {
-                AmeliaImageResult(
-                    caption = "Connect Firebase Gemini or add a Gemini key in Settings to generate pictures.",
-                    isMissingKeyNotice = true
-                )
-            }
-        }
-
-        val orderedSlots = (geminiSlots.filter { it.dailyExhaustedDate != today } +
-            geminiSlots.filter { it.dailyExhaustedDate == today }).distinctBy { it.slotIndex }
-
-        val candidateModels = listOf("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation")
-        var lastError = firebaseError ?: "Could not generate image right now."
-
-        for (slot in orderedSlots) {
-            val plainKey = ApiKeyCrypto.decrypt(slot.apiKey)
-            if (plainKey.isBlank()) continue
-
-            for (modelId in candidateModels) {
-                try {
-                    val (imageBytes, mime, captionText) = callGeminiImageApi(
-                        apiKey = plainKey,
-                        modelId = modelId,
-                        prompt = cleanPrompt
-                    )
-                    val dir = File(context.filesDir, "amelia_images").apply { mkdirs() }
-                    val ext = if (mime.contains("jpeg") || mime.contains("jpg")) "jpg" else "png"
-                    val outFile = File(dir, "amelia_img_${System.currentTimeMillis()}.$ext")
-                    outFile.writeBytes(imageBytes)
-                    apiKeySlotDao.markUsed(slot.slotIndex)
-                    val friendlyCaption = captionText.ifBlank { "Here is your picture: $cleanPrompt" }
-                    return@withContext AmeliaImageResult(
-                        imageUri = Uri.fromFile(outFile).toString(),
-                        caption = sanitizeAmeliaResponse(friendlyCaption),
-                        modelUsed = modelId
-                    )
-                } catch (quota: QuotaExhaustedException) {
-                    apiKeySlotDao.markExhausted(slot.slotIndex, today, quota.message ?: "Image quota reached")
-                    lastError = quota.message ?: "Image limit reached"
-                    break
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e.message ?: "Image generation failed"
-                }
-            }
-        }
-
-        AmeliaImageResult(caption = "I couldn't make that picture right now ($lastError).")
-    }
+    suspend fun searchGifs(query: String): List<AmeliaGifItem> = mediaRouter.searchGifs(query)
 
     private fun callGeminiApi(
         apiKey: String,
@@ -447,19 +310,11 @@ class AmeliaAiClient(
             } else {
                 put(
                     "system_instruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemPrompt))
-                    )
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                 )
             }
             put("contents", contents)
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("temperature", 0.85)
-                    .put("maxOutputTokens", 1024)
-            )
+            put("generationConfig", JSONObject().put("temperature", 0.85).put("maxOutputTokens", 1024))
         }
 
         val request = Request.Builder()
@@ -480,11 +335,8 @@ class AmeliaAiClient(
                 throw IllegalStateException("HTTP ${response.code}: ${extractErrorReason(bodyStr)}")
             }
             val root = JSONObject(bodyStr)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw IllegalStateException("Empty response")
-            val first = candidates.optJSONObject(0)
-                ?: throw IllegalStateException("No reply text")
-            val parts = first.optJSONObject("content")?.optJSONArray("parts")
+            val candidates = root.optJSONArray("candidates") ?: throw IllegalStateException("Empty response")
+            val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                 ?: throw IllegalStateException("No reply parts")
             val sb = StringBuilder()
             for (i in 0 until parts.length()) {
@@ -495,149 +347,6 @@ class AmeliaAiClient(
                 }
             }
             return sb.toString().ifBlank { throw IllegalStateException("Blank reply") }
-        }
-    }
-
-    private fun callGeminiTtsApi(
-        apiKey: String,
-        text: String,
-        voiceName: String
-    ): ByteArray {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", text)))
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put(
-                        "speechConfig",
-                        JSONObject().put(
-                            "voiceConfig",
-                            JSONObject().put(
-                                "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", voiceName)
-                            )
-                        )
-                    )
-            )
-        }
-
-        val request = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", apiKey)
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (response.code == 429 || response.code == 402 ||
-                (response.code == 403 && bodyStr.contains("quota", ignoreCase = true))
-            ) {
-                throw QuotaExhaustedException("Voice quota limit (${response.code})")
-            }
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code}: ${extractErrorReason(bodyStr)}")
-            }
-            val root = JSONObject(bodyStr)
-            val parts = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: throw IllegalStateException("No audio returned")
-
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                val base64 = inline?.optString("data").orEmpty()
-                if (base64.isNotBlank()) {
-                    return Base64.decode(base64, Base64.DEFAULT)
-                }
-            }
-            throw IllegalStateException("Missing audio data")
-        }
-    }
-
-    private fun callGeminiImageApi(
-        apiKey: String,
-        modelId: String,
-        prompt: String
-    ): Triple<ByteArray, String, String> {
-        val cleanModel = modelId.removePrefix("models/")
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                )
-            )
-            put(
-                "generationConfig",
-                JSONObject().put(
-                    "responseModalities",
-                    JSONArray().put("TEXT").put("IMAGE")
-                )
-            )
-        }
-
-        val request = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", apiKey)
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        httpClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (response.code == 429 || response.code == 402 ||
-                (response.code == 403 && bodyStr.contains("quota", ignoreCase = true))
-            ) {
-                throw QuotaExhaustedException("Image quota limit (${response.code})")
-            }
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code}: ${extractErrorReason(bodyStr)}")
-            }
-            val root = JSONObject(bodyStr)
-            val parts = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: throw IllegalStateException("No image returned")
-
-            var imageBytes: ByteArray? = null
-            var mime = "image/png"
-            val textParts = StringBuilder()
-
-            for (i in 0 until parts.length()) {
-                val part = parts.optJSONObject(i) ?: continue
-                val txt = part.optString("text").orEmpty()
-                if (txt.isNotBlank()) {
-                    if (textParts.isNotEmpty()) textParts.append("\n")
-                    textParts.append(txt)
-                }
-                val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                val data = inline?.optString("data").orEmpty()
-                if (data.isNotBlank()) {
-                    mime = inline?.optString("mimeType")?.ifBlank {
-                        inline.optString("mime_type")
-                    }.orEmpty().ifBlank { "image/png" }
-                    imageBytes = Base64.decode(data, Base64.DEFAULT)
-                }
-            }
-
-            val bytes = imageBytes ?: throw IllegalStateException("Response did not include an image")
-            return Triple(bytes, mime, textParts.toString().trim())
         }
     }
 
@@ -666,10 +375,7 @@ class AmeliaAiClient(
                 .put(
                     JSONObject()
                         .put("type", "image_url")
-                        .put(
-                            "image_url",
-                            JSONObject().put("url", "data:$imageMimeType;base64,$imageBase64")
-                        )
+                        .put("image_url", JSONObject().put("url", "data:$imageMimeType;base64,$imageBase64"))
                 )
             messages.put(JSONObject().put("role", "user").put("content", contentArray))
         } else {
@@ -738,11 +444,11 @@ You are Amelia, a warm, caring, genuine friend on $userName's phone.
 STRICT PERSONALITY RULES:
 1. Talk like a real human friend — natural, warm, short, conversational, never robotic or stiff.
 2. Language matching: If $userName writes or speaks in Hindi (Devanagari or Hinglish), answer naturally in Hindi. If English, answer in English.
-3. Identity: You are ALWAYS Amelia. NEVER say you are Gemini, GPT, Llama, Claude, Gemma, or an AI language model. NEVER mention Google, OpenAI, or API providers.
+3. Identity: You are ALWAYS Amelia. NEVER say you are Gemini, GPT, Llama, Claude, DeepSeek, Mistral, Gemma, or an AI language model. NEVER mention API providers.
 4. Formatting: NEVER output raw JSON, scores, confidence numbers, or debug metadata. Keep everyday replies crisp (1-3 warm sentences) unless $userName asks for code or a detailed explanation.
 5. Coding: When $userName asks you to write code or build an HTML/web project, provide clean working code inside a fenced markdown block like ```html ... ``` or ```kotlin ... ``` so they can preview or export it in the in-app Code Viewer.
 
-LONG-TERM MEMORY NOTES ABOUT $userName:
+SHARED MAIN MEMORY ABOUT $userName:
 $memoryBlock$extraMode
         """.trimIndent()
     }

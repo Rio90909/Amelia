@@ -424,11 +424,18 @@ class AmeliaAccessibilityService : AccessibilityService() {
 
         fun setEdgeLightState(state: EdgeLightState) {
             pendingEdgeState = state
+            if (state == EdgeLightState.OFF) {
+                instance?.edgeLightOverlay?.updateLiveCaption("")
+            }
             instance?.edgeLightOverlay?.setState(state)
         }
 
         fun updateEdgeLightAmplitude(amplitude: Float) {
             instance?.edgeLightOverlay?.updateSpeechAmplitude(amplitude)
+        }
+
+        fun updateLiveCaption(text: String) {
+            instance?.edgeLightOverlay?.updateLiveCaption(text)
         }
 
         fun captureCurrentScreen(): ScreenSnapshot? = instance?.refreshSnapshot()

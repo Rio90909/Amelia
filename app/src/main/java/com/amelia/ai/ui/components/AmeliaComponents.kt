@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,7 +75,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.amelia.ai.data.ai.AiModelOption
+import com.amelia.ai.data.ai.AiProvider
+import com.amelia.ai.data.ai.ModelJob
+import com.amelia.ai.data.ai.PricingTier
+import com.amelia.ai.ui.theme.AmeliaWarningAmber
 import com.amelia.ai.ui.theme.LocalAmeliaColors
 
 /**
@@ -448,10 +457,20 @@ fun AmeliaBottomNavBar(
 fun AmeliaModelPickerSheet(
     models: List<AiModelOption>,
     selectedModelId: String,
+    configuredProviders: Set<AiProvider> = emptySet(),
+    activeTtsProvider: String = "auto",
+    activeImageProvider: String = "auto",
+    activeVideoProvider: String = "auto",
     onSelectModel: (AiModelOption) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
+    var selectedJobFilter by remember { mutableStateOf<ModelJob?>(null) }
+
+    val visibleJobs = remember(selectedJobFilter) {
+        if (selectedJobFilter == null) ModelJob.entries else listOf(selectedJobFilter!!)
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceCard,
@@ -460,8 +479,8 @@ fun AmeliaModelPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -472,75 +491,190 @@ fun AmeliaModelPickerSheet(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Choose Amelia's Free Model",
-                    style = MaterialTheme.typography.titleLarge,
+                    text = "Amelia Model Router",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = colors.textPrimary
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "100% free providers · auto-rotates across your 50 key slots",
+                text = "Grouped by job · All chat models share the same main memory · Honest Free / Free credits / Paid labels",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
             )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Horizontal category filter chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterJobChip(
+                    label = "All",
+                    selected = selectedJobFilter == null,
+                    onClick = { selectedJobFilter = null }
+                )
+                ModelJob.entries.forEach { job ->
+                    FilterJobChip(
+                        label = job.displayName.substringBefore(" "),
+                        selected = selectedJobFilter == job,
+                        onClick = { selectedJobFilter = job }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(380.dp),
+                    .height(410.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(models, key = { "${it.provider.id}:${it.modelId}" }) { option ->
-                    val isSelected = option.modelId.equals(selectedModelId, ignoreCase = true)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (isSelected) colors.accentPurple.copy(alpha = 0.16f)
-                                else colors.surfaceElevated
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (isSelected) colors.accentPink else colors.cardBorder,
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable {
-                                onSelectModel(option)
-                                onDismiss()
+                visibleJobs.forEach { job ->
+                    val groupItems = models.filter { it.job == job }
+                    if (groupItems.isNotEmpty()) {
+                        item(key = "header_${job.name}") {
+                            Column(modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)) {
+                                Text(
+                                    text = job.displayName.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.accentPink
+                                )
+                                Text(
+                                    text = job.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
                             }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = option.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${option.modelId} · ${option.badge}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Selected",
-                                tint = colors.accentPink,
-                                modifier = Modifier.size(22.dp)
-                            )
+
+                        items(groupItems, key = { "${job.name}:${it.provider.id}:${it.modelId}" }) { option ->
+                            val isSelected = when (option.job) {
+                                ModelJob.TALKING, ModelJob.CODING -> option.modelId.equals(selectedModelId, ignoreCase = true)
+                                ModelJob.VOICE_TTS -> activeTtsProvider.equals(option.provider.id, ignoreCase = true)
+                                ModelJob.IMAGE -> activeImageProvider.equals(option.provider.id, ignoreCase = true)
+                                ModelJob.VIDEO -> activeVideoProvider.equals(option.provider.id, ignoreCase = true)
+                                ModelJob.GIF_MEDIA -> option.provider in configuredProviders
+                            }
+                            val isReady = !option.provider.requiresApiKey || option.provider in configuredProviders
+
+                            val tierColor = when (option.pricingTier) {
+                                PricingTier.FREE -> colors.onlineGreen
+                                PricingTier.FREE_CREDITS -> AmeliaWarningAmber
+                                PricingTier.PAID -> colors.accentPurple
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSelected) colors.accentPurple.copy(alpha = 0.16f)
+                                        else colors.surfaceElevated
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) colors.accentPink else colors.cardBorder,
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable {
+                                        onSelectModel(option)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.displayName,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = tierColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = option.pricingTier.badgeText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                                color = tierColor,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isReady) colors.onlineGreen.copy(alpha = 0.14f) else colors.cardBorder.copy(alpha = 0.5f)
+                                        ) {
+                                            Text(
+                                                text = if (!option.provider.requiresApiKey) {
+                                                    if (isReady) "Ready" else "Setup"
+                                                } else if (isReady) {
+                                                    "Key Ready"
+                                                } else {
+                                                    "Add Key"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                color = if (isReady) colors.onlineGreen else colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = option.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = colors.accentPink,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilterJobChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalAmeliaColors.current
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) colors.accentPink else colors.surfaceElevated,
+        border = BorderStroke(1.dp, if (selected) colors.accentPink else colors.cardBorder)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (selected) Color.White else colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
     }
 }

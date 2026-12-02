@@ -31,4 +31,9 @@
     <string name="live_session_notification_title">Amelia Live Session active</string>
     <string name="live_session_notification_text">Amelia is listening and ready across apps. Tap End to stop.</string>
     <string name="live_session_end_action">End</string>
+    <string name="caring_channel_name">Amelia Check-ins</string>
+    <string name="caring_channel_desc">Warm, gentle check-in messages from Amelia when you have not talked in a while.</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="use_gmail_email">Use Gmail / Email</string>
+    <string name="continue_as_guest">Continue as Guest</string>
 </resources>

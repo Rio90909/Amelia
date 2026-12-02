@@ -26,6 +26,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,12 +38,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.amelia.ai.data.ai.configureAppCheck
+import com.amelia.ai.notifications.AmeliaCaringScheduler
 import com.amelia.ai.ui.components.AmeliaBottomNavBar
 import com.amelia.ai.ui.components.MainNavTab
+import com.amelia.ai.ui.screens.AmeliaLoginOverlay
 import com.amelia.ai.ui.screens.ChatScreen
 import com.amelia.ai.ui.screens.CodeViewerScreen
 import com.amelia.ai.ui.screens.HomeScreen
-import com.amelia.ai.ui.screens.LoginScreen
 import com.amelia.ai.ui.screens.MemoryScreen
 import com.amelia.ai.ui.screens.PermissionsSetupScreen
 import com.amelia.ai.ui.screens.SettingsScreen
@@ -58,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AmeliaViewModel by viewModels()
     private val assistantLaunchTrigger = MutableStateFlow(false)
+    private val caringNotificationTrigger = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +90,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 AmeliaAppRoot(
                     viewModel = viewModel,
-                    assistantLaunchTrigger = assistantLaunchTrigger
+                    assistantLaunchTrigger = assistantLaunchTrigger,
+                    caringNotificationTrigger = caringNotificationTrigger
                 )
             }
         }
@@ -104,11 +108,25 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshAccessibilityStatus()
     }
 
+    override fun onDestroy() {
+        if (isFinishing) {
+            // Hard guarantee: closing the app stops live listening, releases mic, and turns off pink edge light.
+            viewModel.endLiveSession()
+        }
+        super.onDestroy()
+    }
+
     private fun handleAssistantIntent(intent: Intent?) {
         val isAssist = intent?.action == Intent.ACTION_ASSIST ||
             intent?.getBooleanExtra(EXTRA_START_LIVE_SESSION, false) == true
         if (isAssist) {
             assistantLaunchTrigger.value = true
+        }
+
+        val fromCaring = intent?.getBooleanExtra(AmeliaCaringScheduler.EXTRA_OPEN_CHAT_FROM_CARING, false) == true
+        if (fromCaring) {
+            val msg = intent?.getStringExtra(AmeliaCaringScheduler.EXTRA_CARING_MESSAGE).orEmpty()
+            caringNotificationTrigger.value = msg.ifBlank { "I was missing talking to you! How are you doing?" }
         }
     }
 
@@ -120,7 +138,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AmeliaAppRoot(
     viewModel: AmeliaViewModel,
-    assistantLaunchTrigger: MutableStateFlow<Boolean>
+    assistantLaunchTrigger: MutableStateFlow<Boolean>,
+    caringNotificationTrigger: MutableStateFlow<String?>
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -131,6 +150,7 @@ private fun AmeliaAppRoot(
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val memoryNotes by viewModel.memoryNotes.collectAsStateWithLifecycle()
     val apiKeySlots by viewModel.apiKeySlots.collectAsStateWithLifecycle()
+    val configuredProviders by viewModel.configuredProviders.collectAsStateWithLifecycle()
     val firebaseSetupStatus by viewModel.firebaseSetupStatus.collectAsStateWithLifecycle()
     val isAiReady by viewModel.isAiReady.collectAsStateWithLifecycle()
     val codeSnippets by viewModel.codeSnippets.collectAsStateWithLifecycle()
@@ -144,6 +164,9 @@ private fun AmeliaAppRoot(
     val isSending by viewModel.isSending.collectAsStateWithLifecycle()
     val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val isGeneratingImage by viewModel.isGeneratingImage.collectAsStateWithLifecycle()
+    val isGeneratingVideo by viewModel.isGeneratingVideo.collectAsStateWithLifecycle()
+    val gifResults by viewModel.gifResults.collectAsStateWithLifecycle()
+    val isSearchingGifs by viewModel.isSearchingGifs.collectAsStateWithLifecycle()
     val chatDraftText by viewModel.chatDraftText.collectAsStateWithLifecycle()
     val lastSpokenText by viewModel.lastSpokenText.collectAsStateWithLifecycle()
     val lastAmeliaReply by viewModel.lastAmeliaReply.collectAsStateWithLifecycle()
@@ -151,7 +174,9 @@ private fun AmeliaAppRoot(
     val codePayload by viewModel.codeViewerPayload.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val assistTriggered by assistantLaunchTrigger.collectAsStateWithLifecycle()
+    val caringMessage by caringNotificationTrigger.collectAsStateWithLifecycle()
 
+    var guestDismissed by rememberSaveable { mutableStateOf(false) }
     var pendingActionAfterMicPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -207,276 +232,314 @@ private fun AmeliaAppRoot(
         }
     }
 
-    val startDestination = remember(settings.isLoggedIn, settings.hasCompletedWelcome) {
-        when {
-            !settings.isLoggedIn -> "login"
-            !settings.hasCompletedWelcome -> "welcome"
-            else -> "home"
+    // Tapped a Proactive Caring Check-in Notification -> open Chat directly with Amelia's warm message
+    LaunchedEffect(caringMessage) {
+        val msg = caringMessage
+        if (!msg.isNullOrBlank()) {
+            caringNotificationTrigger.value = null
+            guestDismissed = true
+            viewModel.handleCaringNotificationTap(msg)
         }
     }
 
+    // v5: App opens straight to Home (NO stuck full login page!). Floating login card overlays smoothly if not logged in.
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: startDestination
+    val currentRoute = backStackEntry?.destination?.route ?: "home"
     val mainRoutes = setOf("home", "chat", "voice", "memory", "settings")
 
     // Fix Chat keyboard gap: hide bottom nav bar when keyboard is visible on Chat so insets never double-count!
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val showBottomBar = currentRoute in mainRoutes && !(currentRoute == "chat" && isImeVisible)
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        bottomBar = {
-            if (showBottomBar) {
-                AmeliaBottomNavBar(
-                    currentRoute = currentRoute,
-                    onSelectTab = { tab ->
-                        if (currentRoute != tab.route) {
-                            navController.navigate(tab.route) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (showBottomBar) {
+                    AmeliaBottomNavBar(
+                        currentRoute = currentRoute,
+                        onSelectTab = { tab ->
+                            if (currentRoute != tab.route) {
+                                navController.navigate(tab.route) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding())
-        ) {
-            NavHost(
-                navController = navController,
-                startDestination = startDestination
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
-                composable("login") {
-                    LoginScreen(
-                        initialName = settings.userName,
-                        onContinue = { name, email ->
-                            viewModel.completeLogin(name, email)
-                            navController.navigate("welcome") {
-                                popUpTo("login") { inclusive = true }
+                NavHost(
+                    navController = navController,
+                    startDestination = "home"
+                ) {
+                    composable("welcome") {
+                        WelcomeScreen(
+                            onGetStarted = {
+                                navController.navigate("home") {
+                                    popUpTo("welcome") { inclusive = true }
+                                }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-                composable("welcome") {
-                    WelcomeScreen(
-                        onGetStarted = {
-                            viewModel.completeWelcome()
-                            navController.navigate("home") {
-                                popUpTo("welcome") { inclusive = true }
+                    composable("home") {
+                        HomeScreen(
+                            userName = settings.userName,
+                            isDarkMode = settings.isDarkMode,
+                            isListening = isListening,
+                            isSpeaking = isSpeaking,
+                            isLiveSessionActive = isLiveSessionActive,
+                            hasAnyApiKey = isAiReady,
+                            partialTranscript = partialTranscript,
+                            statusText = voiceNotice,
+                            onToggleTheme = { viewModel.toggleDarkMode() },
+                            onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
+                            onChipClick = { label ->
+                                if (label == "Talk to Amelia") {
+                                    requireMicThen { viewModel.handleHomeChip(label) }
+                                } else {
+                                    viewModel.handleHomeChip(label)
+                                }
+                            },
+                            onAddKeyClick = {
+                                navController.navigate(MainNavTab.SETTINGS.route) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    )
-                }
+                        )
+                    }
 
-                composable("home") {
-                    HomeScreen(
-                        userName = settings.userName,
-                        isDarkMode = settings.isDarkMode,
-                        isListening = isListening,
-                        isSpeaking = isSpeaking,
-                        isLiveSessionActive = isLiveSessionActive,
-                        hasAnyApiKey = isAiReady,
-                        partialTranscript = partialTranscript,
-                        statusText = voiceNotice,
-                        onToggleTheme = { viewModel.toggleDarkMode() },
-                        onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
-                        onChipClick = { label ->
-                            if (label == "Talk to Amelia") {
-                                requireMicThen { viewModel.handleHomeChip(label) }
-                            } else {
-                                viewModel.handleHomeChip(label)
-                            }
-                        },
-                        onAddKeyClick = {
-                            navController.navigate(MainNavTab.SETTINGS.route) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                            }
-                        }
-                    )
-                }
+                    composable("chat") {
+                        ChatScreen(
+                            userName = settings.userName,
+                            messages = messages,
+                            draftText = chatDraftText,
+                            onDraftChange = { viewModel.updateChatDraft(it) },
+                            isSending = isSending,
+                            streamingReplyText = streamingReplyText,
+                            isGeneratingImage = isGeneratingImage,
+                            isGeneratingVideo = isGeneratingVideo,
+                            isListening = isListening,
+                            hasAnyApiKey = isAiReady,
+                            selectedModelId = settings.selectedModel,
+                            selectedModelLabel = settings.selectedModelLabel,
+                            availableModels = availableModels,
+                            configuredProviders = configuredProviders,
+                            activeTtsProvider = settings.preferredTtsProvider,
+                            activeImageProvider = settings.preferredImageProvider,
+                            activeVideoProvider = settings.preferredVideoProvider,
+                            translateMode = settings.translateModeEnabled,
+                            privateMemoryEnabled = settings.privateMemoryChatEnabled,
+                            gifResults = gifResults,
+                            isSearchingGifs = isSearchingGifs,
+                            onBack = {
+                                navController.navigate("home") {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSelectModel = { viewModel.selectModel(it) },
+                            onOpenVoiceCall = {
+                                requireMicThen {
+                                    navController.navigate(MainNavTab.VOICE.route) { launchSingleTop = true }
+                                    viewModel.startLiveSession()
+                                }
+                            },
+                            onOpenVideoCall = {
+                                requireMicThen {
+                                    navController.navigate("video_call") { launchSingleTop = true }
+                                }
+                            },
+                            onOpenMemory = {
+                                navController.navigate(MainNavTab.MEMORY.route) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenApiKeys = {
+                                navController.navigate(MainNavTab.SETTINGS.route) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onToggleTranslate = { viewModel.toggleTranslateMode() },
+                            onTogglePrivateMemory = { viewModel.togglePrivateMemoryChat() },
+                            onClearChat = { viewModel.clearChatHistory() },
+                            onDeleteMessage = { viewModel.deleteMessageById(it) },
+                            onOpenCodeViewer = { lang, code -> viewModel.openCodeInViewer(lang, code) },
+                            onSendMessage = { txt, uri -> viewModel.sendMessage(txt, uri) },
+                            onGenerateImage = { prompt -> viewModel.generateImage(prompt) },
+                            onGenerateVideo = { prompt -> viewModel.generateVideo(prompt) },
+                            onSearchGifs = { query -> viewModel.searchGifs(query) },
+                            onSendGif = { gif -> viewModel.sendGif(gif) },
+                            onSpeakMessage = { text -> viewModel.replayMessageVoice(text) },
+                            onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } }
+                        )
+                    }
 
-                composable("chat") {
-                    ChatScreen(
-                        userName = settings.userName,
-                        messages = messages,
-                        draftText = chatDraftText,
-                        onDraftChange = { viewModel.updateChatDraft(it) },
-                        isSending = isSending,
-                        streamingReplyText = streamingReplyText,
-                        isGeneratingImage = isGeneratingImage,
-                        isListening = isListening,
-                        hasAnyApiKey = isAiReady,
-                        selectedModelId = settings.selectedModel,
-                        selectedModelLabel = settings.selectedModelLabel,
-                        availableModels = availableModels,
-                        translateMode = settings.translateModeEnabled,
-                        onBack = {
-                            navController.navigate("home") {
-                                popUpTo("home") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
-                        onSelectModel = { viewModel.selectModel(it) },
-                        onOpenVideoCall = {
-                            requireMicThen {
-                                navController.navigate("video_call") { launchSingleTop = true }
-                            }
-                        },
-                        onOpenMemory = {
-                            navController.navigate(MainNavTab.MEMORY.route) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                            }
-                        },
-                        onOpenApiKeys = {
-                            navController.navigate(MainNavTab.SETTINGS.route) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                            }
-                        },
-                        onToggleTranslate = { viewModel.toggleTranslateMode() },
-                        onClearChat = { viewModel.clearChatHistory() },
-                        onDeleteMessage = { viewModel.deleteMessageById(it) },
-                        onOpenCodeViewer = { lang, code -> viewModel.openCodeInViewer(lang, code) },
-                        onSendMessage = { txt, uri -> viewModel.sendMessage(txt, uri) },
-                        onGenerateImage = { prompt -> viewModel.generateImage(prompt) },
-                        onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } }
-                    )
-                }
+                    composable("voice") {
+                        VoiceScreen(
+                            userName = settings.userName,
+                            isListening = isListening,
+                            isSpeaking = isSpeaking,
+                            isLiveSessionActive = isLiveSessionActive,
+                            isAccessibilityEnabled = isAccessibilityEnabled,
+                            hasAnyApiKey = isAiReady,
+                            partialTranscript = partialTranscript,
+                            lastSpokenText = lastSpokenText,
+                            lastAmeliaReply = lastAmeliaReply,
+                            voiceNotice = voiceNotice,
+                            onToggleLiveSession = {
+                                if (isLiveSessionActive) {
+                                    viewModel.endLiveSession()
+                                } else {
+                                    requireMicThen { viewModel.startLiveSession() }
+                                }
+                            },
+                            onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
+                            onOpenPermissionsSetup = {
+                                navController.navigate("permissions_setup") { launchSingleTop = true }
+                            },
+                            onOpenApiKeys = {
+                                navController.navigate(MainNavTab.SETTINGS.route) {
+                                    popUpTo("home") { saveState = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onQuickVoiceAction = { cmd -> viewModel.handleSpokenInput(cmd) }
+                        )
+                    }
 
-                composable("voice") {
-                    VoiceScreen(
-                        userName = settings.userName,
-                        isListening = isListening,
-                        isSpeaking = isSpeaking,
-                        isLiveSessionActive = isLiveSessionActive,
-                        isAccessibilityEnabled = isAccessibilityEnabled,
-                        hasAnyApiKey = isAiReady,
-                        partialTranscript = partialTranscript,
-                        lastSpokenText = lastSpokenText,
-                        lastAmeliaReply = lastAmeliaReply,
-                        voiceNotice = voiceNotice,
-                        onToggleLiveSession = {
-                            if (isLiveSessionActive) {
+                    composable("video_call") {
+                        VideoCallScreen(
+                            userName = settings.userName,
+                            isListening = isListening,
+                            isSpeaking = isSpeaking,
+                            hasAnyApiKey = isAiReady,
+                            mouthOpenness = mouthOpenness,
+                            partialTranscript = partialTranscript,
+                            lastAmeliaReply = lastAmeliaReply,
+                            onStartCallSession = { requireMicThen { viewModel.startLiveSession() } },
+                            onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
+                            onStopVoice = { viewModel.stopVoicePlayback() },
+                            onOpenApiKeys = {
                                 viewModel.endLiveSession()
-                            } else {
-                                requireMicThen { viewModel.startLiveSession() }
+                                navController.navigate(MainNavTab.SETTINGS.route) { launchSingleTop = true }
+                            },
+                            onEndCall = {
+                                viewModel.endLiveSession()
+                                navController.popBackStack()
                             }
-                        },
-                        onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
-                        onOpenPermissionsSetup = {
-                            navController.navigate("permissions_setup") { launchSingleTop = true }
-                        },
-                        onOpenApiKeys = {
-                            navController.navigate(MainNavTab.SETTINGS.route) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                            }
-                        },
-                        onQuickVoiceAction = { cmd -> viewModel.handleSpokenInput(cmd) }
-                    )
-                }
+                        )
+                    }
 
-                composable("video_call") {
-                    VideoCallScreen(
-                        userName = settings.userName,
-                        isListening = isListening,
-                        isSpeaking = isSpeaking,
-                        hasAnyApiKey = isAiReady,
-                        mouthOpenness = mouthOpenness,
-                        partialTranscript = partialTranscript,
-                        lastAmeliaReply = lastAmeliaReply,
-                        onStartCallSession = { requireMicThen { viewModel.startLiveSession() } },
-                        onTapMic = { requireMicThen { viewModel.startOrStopSingleTapMic() } },
-                        onStopVoice = { viewModel.stopVoicePlayback() },
-                        onOpenApiKeys = {
-                            viewModel.endLiveSession()
-                            navController.navigate(MainNavTab.SETTINGS.route) { launchSingleTop = true }
-                        },
-                        onEndCall = {
-                            viewModel.endLiveSession()
-                            navController.popBackStack()
-                        }
-                    )
-                }
+                    composable("memory") {
+                        MemoryScreen(
+                            memoryNotes = memoryNotes,
+                            usedStorageBytes = localStorageBytes,
+                            onAddMemory = { cat, summary -> viewModel.addMemoryNote(cat, summary) },
+                            onTogglePin = { viewModel.toggleMemoryPin(it) },
+                            onDeleteMemory = { viewModel.deleteMemoryNote(it) },
+                            onClearAllMemories = { viewModel.clearAllMemories() },
+                            onClearAllChats = { viewModel.clearChatHistory() }
+                        )
+                    }
 
-                composable("memory") {
-                    MemoryScreen(
-                        memoryNotes = memoryNotes,
-                        usedStorageBytes = localStorageBytes,
-                        onAddMemory = { cat, summary -> viewModel.addMemoryNote(cat, summary) },
-                        onTogglePin = { viewModel.toggleMemoryPin(it) },
-                        onDeleteMemory = { viewModel.deleteMemoryNote(it) },
-                        onClearAllMemories = { viewModel.clearAllMemories() },
-                        onClearAllChats = { viewModel.clearChatHistory() }
-                    )
-                }
+                    composable("settings") {
+                        SettingsScreen(
+                            settings = settings,
+                            apiKeySlots = apiKeySlots,
+                            firebaseSetupStatus = firebaseSetupStatus,
+                            savedSnippetsCount = codeSnippets.size,
+                            isAccessibilityEnabled = isAccessibilityEnabled,
+                            scrollState = settingsScrollState,
+                            onUseFirebaseGemini = { viewModel.switchToNativeFirebaseGemini() },
+                            onUpdateUserName = { viewModel.updateUserName(it) },
+                            onSetDarkMode = { viewModel.setDarkMode(it) },
+                            onSelectAccentTheme = { viewModel.selectAccentTheme(it) },
+                            onSelectVoice = { viewModel.selectVoice(it) },
+                            onTestApiVoice = { viewModel.testApiVoice() },
+                            onSetProviderRoutingMode = { viewModel.setProviderRoutingMode(it) },
+                            onSetPreferredTtsProvider = { viewModel.setPreferredTtsProvider(it) },
+                            onSetPreferredImageProvider = { viewModel.setPreferredImageProvider(it) },
+                            onSetPreferredVideoProvider = { viewModel.setPreferredVideoProvider(it) },
+                            onSetCaringNotifications = { enabled, hours ->
+                                viewModel.setCaringNotifications(enabled, hours)
+                            },
+                            onSendTestCaringNotification = { viewModel.sendTestCaringNotification() },
+                            onToggleLongTermMemory = { viewModel.toggleLongTermMemory(it) },
+                            onSaveApiKeySlot = { idx, label, prov, key, url, model ->
+                                viewModel.saveApiKeySlot(idx, label, prov, key, url, model)
+                            },
+                            onDeleteApiKeySlot = { viewModel.deleteApiKeySlot(it) },
+                            onResetKeyLimits = { viewModel.resetKeyLimits() },
+                            onImportJsonFile = {
+                                jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onImportJsonText = { viewModel.importKeysFromJsonText(it) },
+                            onOpenCodeViewer = {
+                                val latest = codeSnippets.firstOrNull()
+                                viewModel.openCodeInViewer(latest?.language ?: "html", latest?.code ?: "")
+                            },
+                            onOpenPermissionsSetup = {
+                                navController.navigate("permissions_setup") { launchSingleTop = true }
+                            },
+                            onClearAllMemory = { viewModel.clearAllMemories() }
+                        )
+                    }
 
-                composable("settings") {
-                    SettingsScreen(
-                        settings = settings,
-                        apiKeySlots = apiKeySlots,
-                        firebaseSetupStatus = firebaseSetupStatus,
-                        savedSnippetsCount = codeSnippets.size,
-                        isAccessibilityEnabled = isAccessibilityEnabled,
-                        scrollState = settingsScrollState,
-                        onUseFirebaseGemini = { viewModel.switchToNativeFirebaseGemini() },
-                        onUpdateUserName = { viewModel.updateUserName(it) },
-                        onSetDarkMode = { viewModel.setDarkMode(it) },
-                        onSelectAccentTheme = { viewModel.selectAccentTheme(it) },
-                        onSelectVoice = { viewModel.selectVoice(it) },
-                        onTestApiVoice = { viewModel.testApiVoice() },
-                        onToggleLongTermMemory = { viewModel.toggleLongTermMemory(it) },
-                        onSaveApiKeySlot = { idx, label, prov, key, url, model ->
-                            viewModel.saveApiKeySlot(idx, label, prov, key, url, model)
-                        },
-                        onDeleteApiKeySlot = { viewModel.deleteApiKeySlot(it) },
-                        onResetKeyLimits = { viewModel.resetKeyLimits() },
-                        onImportJsonFile = {
-                            jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        },
-                        onImportJsonText = { viewModel.importKeysFromJsonText(it) },
-                        onOpenCodeViewer = {
-                            val latest = codeSnippets.firstOrNull()
-                            viewModel.openCodeInViewer(latest?.language ?: "html", latest?.code ?: "")
-                        },
-                        onOpenPermissionsSetup = {
-                            navController.navigate("permissions_setup") { launchSingleTop = true }
-                        },
-                        onClearAllMemory = { viewModel.clearAllMemories() }
-                    )
-                }
+                    composable("permissions_setup") {
+                        PermissionsSetupScreen(
+                            isAccessibilityEnabled = isAccessibilityEnabled,
+                            onRefreshAccessibilityStatus = { viewModel.refreshAccessibilityStatus() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
 
-                composable("permissions_setup") {
-                    PermissionsSetupScreen(
-                        isAccessibilityEnabled = isAccessibilityEnabled,
-                        onRefreshAccessibilityStatus = { viewModel.refreshAccessibilityStatus() },
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-
-                composable("code_viewer") {
-                    CodeViewerScreen(
-                        initialLanguage = codePayload.first,
-                        initialCode = codePayload.second,
-                        savedSnippets = codeSnippets,
-                        onSaveNewProject = { title, lang, code ->
-                            viewModel.saveNewCodeProject(title, lang, code)
-                        },
-                        onUpdateProject = { viewModel.updateCodeProject(it) },
-                        onDeleteSnippet = { viewModel.deleteCodeSnippet(it) },
-                        onBack = { navController.popBackStack() }
-                    )
+                    composable("code_viewer") {
+                        CodeViewerScreen(
+                            initialLanguage = codePayload.first,
+                            initialCode = codePayload.second,
+                            savedSnippets = codeSnippets,
+                            onSaveNewProject = { title, lang, code ->
+                                viewModel.saveNewCodeProject(title, lang, code)
+                            },
+                            onUpdateProject = { viewModel.updateCodeProject(it) },
+                            onDeleteSnippet = { viewModel.deleteCodeSnippet(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                 }
             }
         }
+
+        // v5 Floating Center-Card Login Overlay (smoothly floats over Home/Chat with zero stuck screen or gap)
+        AmeliaLoginOverlay(
+            visible = !settings.isLoggedIn && !guestDismissed,
+            initialName = settings.userName,
+            initialEmail = settings.userEmail,
+            onContinueWithGoogle = { name, email ->
+                guestDismissed = true
+                viewModel.completeLogin(name = name, email = email, authMode = "google")
+            },
+            onContinueWithEmail = { name, email ->
+                guestDismissed = true
+                viewModel.completeLogin(name = name, email = email, authMode = "email")
+            },
+            onContinueAsGuest = {
+                guestDismissed = true
+                viewModel.completeLogin(name = settings.userName.ifBlank { "Rio" }, email = "", authMode = "guest")
+            }
+        )
     }
 }

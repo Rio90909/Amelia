@@ -11,10 +11,13 @@ import com.amelia.ai.accessibility.AmeliaAccessibilityService
 import com.amelia.ai.accessibility.EdgeLightState
 import com.amelia.ai.data.ai.AiModelOption
 import com.amelia.ai.data.ai.AiProvider
+import com.amelia.ai.data.ai.AmeliaGifItem
 import com.amelia.ai.data.ai.FirebaseAiLogicClient
 import com.amelia.ai.data.ai.FirebaseAiSetupStatus
 import com.amelia.ai.data.ai.FirebaseSetupTracker
+import com.amelia.ai.data.ai.KeyImportParser
 import com.amelia.ai.data.ai.ModelCatalog
+import com.amelia.ai.data.ai.ModelJob
 import com.amelia.ai.data.local.AmeliaDatabase
 import com.amelia.ai.data.local.ApiKeySlotEntity
 import com.amelia.ai.data.local.ChatMessageEntity
@@ -24,6 +27,7 @@ import com.amelia.ai.data.prefs.AmeliaPreferences
 import com.amelia.ai.data.prefs.AmeliaUserSettings
 import com.amelia.ai.data.repository.AmeliaRepository
 import com.amelia.ai.data.security.ApiKeyCrypto
+import com.amelia.ai.notifications.AmeliaCaringScheduler
 import com.amelia.ai.voice.AmeliaLiveSessionService
 import com.amelia.ai.voice.AmeliaVoiceEngine
 import com.amelia.ai.voice.VoiceCommandRouter
@@ -57,6 +61,11 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
             if (_isLiveSessionActive.value) {
                 AmeliaAccessibilityService.updateEdgeLightAmplitude(amp)
             }
+        },
+        onPartialWordsChanged = { words ->
+            if (_isLiveSessionActive.value) {
+                AmeliaAccessibilityService.updateLiveCaption(words)
+            }
         }
     )
 
@@ -73,6 +82,19 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
 
     val apiKeySlots: StateFlow<List<ApiKeySlotEntity>> = repository.apiKeySlotsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val configuredProviders: StateFlow<Set<AiProvider>> = combine(
+        apiKeySlots,
+        firebaseSetupStatus
+    ) { slots, fb ->
+        val set = slots
+            .filter { it.isEnabled && ApiKeyCrypto.decrypt(it.apiKey).isNotBlank() }
+            .map { AiProvider.fromId(it.provider) }
+            .toMutableSet()
+        if (fb.canUseNativeFirebaseGemini) set.add(AiProvider.FIREBASE_GEMINI)
+        set.add(AiProvider.POLLINATIONS) // Always ready, zero key needed
+        set
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), setOf(AiProvider.POLLINATIONS))
 
     val hasAnyApiKey: StateFlow<Boolean> = apiKeySlots
         .map { slots -> slots.any { it.isEnabled && ApiKeyCrypto.decrypt(it.apiKey).isNotBlank() } }
@@ -116,6 +138,15 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isGeneratingImage = MutableStateFlow(false)
     val isGeneratingImage: StateFlow<Boolean> = _isGeneratingImage.asStateFlow()
+
+    private val _isGeneratingVideo = MutableStateFlow(false)
+    val isGeneratingVideo: StateFlow<Boolean> = _isGeneratingVideo.asStateFlow()
+
+    private val _gifResults = MutableStateFlow<List<AmeliaGifItem>>(emptyList())
+    val gifResults: StateFlow<List<AmeliaGifItem>> = _gifResults.asStateFlow()
+
+    private val _isSearchingGifs = MutableStateFlow(false)
+    val isSearchingGifs: StateFlow<Boolean> = _isSearchingGifs.asStateFlow()
 
     private val _chatDraftText = MutableStateFlow("")
     val chatDraftText: StateFlow<String> = _chatDraftText.asStateFlow()
@@ -172,12 +203,25 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         _chatDraftText.value = text
     }
 
-    fun completeLogin(name: String, email: String) {
-        viewModelScope.launch { preferences.saveLogin(name, email) }
+    fun completeLogin(name: String, email: String, authMode: String = "google") {
+        viewModelScope.launch {
+            preferences.saveLogin(name, email, authMode)
+            val label = when (authMode) {
+                "google" -> "Welcome, ${name.ifBlank { "Rio" }}!"
+                "guest" -> "Continuing as Guest"
+                else -> "Signed in as ${name.ifBlank { "Rio" }}"
+            }
+            _snackbarMessage.tryEmit(label)
+        }
     }
 
-    fun completeWelcome() {
-        viewModelScope.launch { preferences.setWelcomeCompleted(true) }
+    fun handleCaringNotificationTap(message: String?) {
+        viewModelScope.launch {
+            if (!message.isNullOrBlank()) {
+                repository.insertCaringCheckInMessage(message)
+            }
+            _navigationEvents.tryEmit("chat")
+        }
     }
 
     fun updateUserName(name: String) {
@@ -201,12 +245,31 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectModel(option: AiModelOption) {
         viewModelScope.launch {
-            preferences.setSelectedModel(
-                provider = option.provider.id,
-                modelId = option.modelId,
-                displayLabel = option.shortPillLabel
-            )
-            _snackbarMessage.tryEmit("Switched to ${option.displayName}")
+            when (option.job) {
+                ModelJob.TALKING, ModelJob.CODING -> {
+                    preferences.setSelectedModel(
+                        provider = option.provider.id,
+                        modelId = option.modelId,
+                        displayLabel = option.shortPillLabel
+                    )
+                    _snackbarMessage.tryEmit("Chat model: ${option.displayName} (shared main memory)")
+                }
+                ModelJob.VOICE_TTS -> {
+                    preferences.setPreferredTtsProvider(option.provider.id)
+                    _snackbarMessage.tryEmit("Voice / TTS set to ${option.displayName}")
+                }
+                ModelJob.IMAGE -> {
+                    preferences.setPreferredImageProvider(option.provider.id)
+                    _snackbarMessage.tryEmit("Image generator set to ${option.displayName}")
+                }
+                ModelJob.VIDEO -> {
+                    preferences.setPreferredVideoProvider(option.provider.id)
+                    _snackbarMessage.tryEmit("Video provider set to ${option.displayName} (${option.pricingTier.badgeText})")
+                }
+                ModelJob.GIF_MEDIA -> {
+                    _snackbarMessage.tryEmit("GIF provider ready: ${option.displayName}")
+                }
+            }
         }
     }
 
@@ -221,6 +284,60 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setProviderRoutingMode(mode: String) {
+        viewModelScope.launch {
+            preferences.setProviderRoutingMode(mode)
+            val label = when (mode) {
+                "gemini_only" -> "Gemini-only voice & keys mode enabled"
+                "custom_keys" -> "Custom API key slots preferred"
+                else -> "Universal AI Router active (all providers)"
+            }
+            _snackbarMessage.tryEmit(label)
+        }
+    }
+
+    fun setPreferredTtsProvider(providerId: String) {
+        viewModelScope.launch {
+            preferences.setPreferredTtsProvider(providerId)
+            _snackbarMessage.tryEmit("Voice TTS provider updated")
+        }
+    }
+
+    fun setPreferredImageProvider(providerId: String) {
+        viewModelScope.launch {
+            preferences.setPreferredImageProvider(providerId)
+            _snackbarMessage.tryEmit("Image provider updated")
+        }
+    }
+
+    fun setPreferredVideoProvider(providerId: String) {
+        viewModelScope.launch {
+            preferences.setPreferredVideoProvider(providerId)
+            _snackbarMessage.tryEmit("Video provider updated")
+        }
+    }
+
+    fun setCaringNotifications(enabled: Boolean, intervalHours: Int? = null) {
+        viewModelScope.launch {
+            val hours = intervalHours ?: settings.value.caringIntervalHours
+            preferences.setCaringNotifications(enabled, hours)
+            AmeliaCaringScheduler.syncSchedule(appContext, enabled, hours)
+            _snackbarMessage.tryEmit(
+                if (enabled) "Proactive caring check-ins ON (every ${hours}h, quiet at night)"
+                else "Proactive caring check-ins OFF"
+            )
+        }
+    }
+
+    fun sendTestCaringNotification() {
+        val msg = AmeliaCaringScheduler.pickWarmMessage(settings.value.userName)
+        val posted = AmeliaCaringScheduler.postCaringNotification(appContext, msg)
+        _snackbarMessage.tryEmit(
+            if (posted) "Sent a caring check-in notification!"
+            else "Allow Notification permission first so Amelia can check in."
+        )
+    }
+
     fun selectVoice(voiceId: String) {
         viewModelScope.launch {
             preferences.setSelectedVoice(voiceId)
@@ -233,8 +350,23 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         speakWithApiVoice("Hi $name, I'm Amelia! Ready whenever you want to talk.")
     }
 
+    fun replayMessageVoice(text: String) {
+        speakWithApiVoice(text)
+    }
+
     fun toggleLongTermMemory(enabled: Boolean) {
         viewModelScope.launch { preferences.setLongTermMemoryEnabled(enabled) }
+    }
+
+    fun togglePrivateMemoryChat() {
+        viewModelScope.launch {
+            val next = !settings.value.privateMemoryChatEnabled
+            preferences.setPrivateMemoryChatEnabled(next)
+            _snackbarMessage.tryEmit(
+                if (next) "Private Memory ON · Nothing here saves to main memory"
+                else "Shared Main Memory ON · All models remember together"
+            )
+        }
     }
 
     fun toggleTranslateMode() {
@@ -248,7 +380,7 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
     fun startLiveSession() {
         if (_isLiveSessionActive.value) return
         _isLiveSessionActive.value = true
-        _voiceNotice.value = "Live session active"
+        _voiceNotice.value = "Live listening active — say \"okay bye bye\" to stop"
         voiceEngine.setLiveSessionActive(true)
         AmeliaLiveSessionService.start(appContext)
         AmeliaAccessibilityService.setEdgeLightState(EdgeLightState.LISTENING)
@@ -259,6 +391,7 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         _isLiveSessionActive.value = false
         _voiceNotice.value = ""
         voiceEngine.setLiveSessionActive(false)
+        voiceEngine.releaseMicrophoneImmediately()
         AmeliaLiveSessionService.stop(appContext)
         AmeliaAccessibilityService.setEdgeLightState(EdgeLightState.OFF)
     }
@@ -304,6 +437,18 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
                 _lastAmeliaReply.value = action.ameliaReply
                 endLiveSession()
                 _snackbarMessage.tryEmit(action.ameliaReply)
+                return@launch
+            }
+
+            if (action.generateVideoPrompt != null) {
+                _navigationEvents.tryEmit("chat")
+                generateVideo(action.generateVideoPrompt)
+                return@launch
+            }
+
+            if (action.gifQuery != null) {
+                _navigationEvents.tryEmit("chat")
+                searchGifs(action.gifQuery)
                 return@launch
             }
 
@@ -397,9 +542,7 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
                     imageBase64 = b64,
                     imageMimeType = mime,
                     screenContextSummary = screenContextSummary,
-                    onPartialText = { partial ->
-                        _streamingReplyText.value = partial
-                    }
+                    onPartialText = { partial -> _streamingReplyText.value = partial }
                 )
 
                 _streamingReplyText.value = ""
@@ -446,19 +589,57 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun generateVideo(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            _isGeneratingVideo.value = true
+            try {
+                val result = repository.generateVideoWithAmelia(clean)
+                _lastAmeliaReply.value = result.statusText
+                _snackbarMessage.tryEmit(result.statusText)
+            } finally {
+                _isGeneratingVideo.value = false
+            }
+        }
+    }
+
+    fun searchGifs(query: String) {
+        viewModelScope.launch {
+            _isSearchingGifs.value = true
+            try {
+                _gifResults.value = repository.searchGifs(query)
+            } finally {
+                _isSearchingGifs.value = false
+            }
+        }
+    }
+
+    fun sendGif(gif: AmeliaGifItem) {
+        viewModelScope.launch {
+            repository.insertGifMessage(gif, fromUser = true)
+        }
+    }
+
     private fun speakWithApiVoice(text: String) {
         viewModelScope.launch {
-            val audio = repository.synthesizeVoicePcm(text)
-            if (audio.pcmBytes != null && audio.pcmBytes.isNotEmpty()) {
-                voiceEngine.playPcmAudio(audio.pcmBytes, audio.sampleRateHz)
-            } else {
-                val notice = audio.errorMessage ?: "API voice unavailable — showing text reply."
-                _voiceNotice.value = notice
-                if (audio.isMissingGeminiKey) {
-                    _snackbarMessage.tryEmit(notice)
+            val audio = repository.synthesizeVoice(text)
+            when {
+                audio.pcmBytes != null && audio.pcmBytes.isNotEmpty() -> {
+                    voiceEngine.playPcmAudio(audio.pcmBytes, audio.sampleRateHz)
                 }
-                if (_isLiveSessionActive.value) {
-                    voiceEngine.startListening(preferHindi = false)
+                audio.encodedAudioBytes != null && audio.encodedAudioBytes.isNotEmpty() -> {
+                    voiceEngine.playEncodedAudio(audio.encodedAudioBytes, audio.encodedMimeType)
+                }
+                else -> {
+                    val notice = audio.errorMessage ?: "API voice unavailable — showing text reply."
+                    _voiceNotice.value = notice
+                    if (audio.isMissingGeminiKey) {
+                        _snackbarMessage.tryEmit(notice)
+                    }
+                    if (_isLiveSessionActive.value) {
+                        voiceEngine.startListening(preferHindi = false)
+                    }
                 }
             }
         }
@@ -510,7 +691,7 @@ class AmeliaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val cleanModel = modelName.trim().ifBlank { ModelCatalog.defaultModelFor(provider) }
             val slot = ApiKeySlotEntity(
-                slotIndex = slotIndex.coerceIn(1, 50),
+                slotIndex = slotIndex.coerceIn(1, KeyImportParser.MAX_SLOTS),
                 label = label.trim().ifBlank { "${provider.displayName.substringBefore(" ")} #$slotIndex" },
                 provider = provider.id,
                 apiKey = apiKey.trim(),

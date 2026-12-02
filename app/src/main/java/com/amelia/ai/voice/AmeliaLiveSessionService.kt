@@ -63,6 +63,17 @@ class AmeliaLiveSessionService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // CRITICAL v5: Removing Amelia from background/recents MUST stop live session completely,
+        // release the microphone, and turn off the pink edge light with zero background residue.
+        _isRunning.value = false
+        AmeliaAccessibilityService.setEdgeLightState(EdgeLightState.OFF)
+        onSessionEndedExternally?.invoke()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         _isRunning.value = false
         AmeliaAccessibilityService.setEdgeLightState(EdgeLightState.OFF)

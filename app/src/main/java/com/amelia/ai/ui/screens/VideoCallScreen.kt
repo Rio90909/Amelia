@@ -205,6 +205,15 @@ fun VideoCallScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Say \"okay bye bye\" or tap red button to stop completely",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
             }
 
             // Bottom Call Controls

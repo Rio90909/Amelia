@@ -102,7 +102,7 @@ fun VoiceScreen(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "API voice only · Hindi & English · Pink edge light across apps",
+                        text = "Live Voice Access · Hindi & English · Say \"okay bye bye\" to stop",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )

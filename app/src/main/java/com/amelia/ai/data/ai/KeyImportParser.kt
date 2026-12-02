@@ -10,7 +10,7 @@ data class KeyImportResult(
 )
 
 object KeyImportParser {
-    const val MAX_SLOTS = 50
+    const val MAX_SLOTS = 60
 
     fun parseJson(rawJson: String, startSlotIndex: Int = 1): KeyImportResult {
         val trimmed = rawJson.trim()
