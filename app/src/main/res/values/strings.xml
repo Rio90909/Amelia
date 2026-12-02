@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Amelia</string>
+    <string name="welcome_to_amelia">Welcome to Amelia</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="continue_with_email">Or continue with email</string>
+    <string name="continue_btn">Continue</string>
+    <string name="meet_amelia">Meet Amelia</string>
+    <string name="meet_amelia_subtitle">A real friend on your phone. She talks like a person, sees your screen, and remembers everything you tell her.</string>
+    <string name="feature_voice_title">Talks like a real person</string>
+    <string name="feature_voice_desc">Natural Hindi &amp; English voice — warm, short, never robotic</string>
+    <string name="feature_screen_title">Sees everything on your screen</string>
+    <string name="feature_screen_desc">Reads on-screen items, photos, and responds to voice commands</string>
+    <string name="feature_memory_title">Remembers what you tell her</string>
+    <string name="feature_memory_desc">Private on-device long-term memory saved right on your phone</string>
+    <string name="get_started">Get started</string>
+    <string name="hello_rio">Hello, Rio</string>
+    <string name="im_listening">I\'m listening — just talk to me</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_memory">Memory</string>
+    <string name="nav_settings">Settings</string>
+    <string name="online_status">Online</string>
+    <string name="chat_greeting">Hello, Rio — how are you?</string>
+    <string name="type_message_hint">Message Amelia…</string>
+    <string name="about_amelia_text">About Amelia… Made for Rio</string>
+    <string name="accessibility_service_label">Amelia Voice &amp; Screen Control</string>
+    <string name="accessibility_service_description">Lets Amelia show number badges and a numbered grid over every app, read what is on your screen, tap any text, icon, or number by voice, scroll, and go back across your phone.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Amelia",
+  "description": "AI companion app with natural Hindi and English voice chat, local long-term memory, multi-provider API key rotation, video call mode, and in-app code viewer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
