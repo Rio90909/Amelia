@@ -18,6 +18,12 @@ interface ChatMessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: ChatMessageEntity): Long
 
+    @Query("DELETE FROM chat_messages WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM chat_messages WHERE id = (SELECT id FROM chat_messages ORDER BY timestamp DESC LIMIT 1)")
+    suspend fun deleteLastMessage(): Int
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearAll()
 
@@ -87,6 +93,12 @@ interface CodeSnippetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(snippet: CodeSnippetEntity): Long
 
+    @Update
+    suspend fun update(snippet: CodeSnippetEntity)
+
     @Query("DELETE FROM code_snippets WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("SELECT COALESCE(SUM(LENGTH(code) + LENGTH(title)), 0) FROM code_snippets")
+    fun observeCodeByteSize(): Flow<Long>
 }

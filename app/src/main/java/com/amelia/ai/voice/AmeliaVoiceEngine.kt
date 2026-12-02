@@ -2,52 +2,42 @@ package com.amelia.ai.voice
 
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
-import com.amelia.ai.data.ai.AmeliaAiClient
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import java.util.Locale
-import java.util.UUID
-import kotlin.math.sin
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
-data class DeviceVoiceOption(
-    val name: String,
-    val label: String,
-    val localeTag: String
-)
-
+/**
+ * Amelia v4 Voice Engine:
+ * - Zero Android/Google local TTS fallback. Plays ONLY API-synthesized PCM audio via AudioTrack.
+ * - Zero 24/7 listening or repeat wake-word loop. Listens ONLY on explicit tap-to-talk OR while
+ *   Rio's live session is actively running, and stops completely the moment Rio ends it.
+ */
 class AmeliaVoiceEngine(
     private val context: Context,
-    private val scope: CoroutineScope
-) : TextToSpeech.OnInitListener {
-
+    private val onRecognizedText: (String) -> Unit,
+    private val onStatusUpdate: (String) -> Unit = {},
+    private val onAmplitudeChanged: (Float) -> Unit = {}
+) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var lipSyncJob: Job? = null
 
-    private var continuousMode = false
-    private var wakeWordOnly = false
-    private var isMuted = false
-    private var preferredVoiceName: String = ""
-    private var onFinalSpeechResult: ((String, Boolean) -> Unit)? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var audioTrack: AudioTrack? = null
+    private var playbackThread: Thread? = null
+    private val stopPlaybackFlag = AtomicBoolean(false)
+
+    private var liveSessionActive: Boolean = false
+    private var currentRecognitionLocale: String = "en-IN"
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -58,167 +48,168 @@ class AmeliaVoiceEngine(
     private val _partialTranscript = MutableStateFlow("")
     val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
-    private val _voiceAmplitude = MutableStateFlow(0f)
-    val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
-
     private val _mouthOpenness = MutableStateFlow(0f)
     val mouthOpenness: StateFlow<Float> = _mouthOpenness.asStateFlow()
 
-    private val _availableVoices = MutableStateFlow<List<DeviceVoiceOption>>(emptyList())
-    val availableVoices: StateFlow<List<DeviceVoiceOption>> = _availableVoices.asStateFlow()
-
-    private val _voiceStatusNote = MutableStateFlow("")
-    val voiceStatusNote: StateFlow<String> = _voiceStatusNote.asStateFlow()
-
-    init {
-        tts = TextToSpeech(context.applicationContext, this)
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            ttsReady = true
-            tts?.setSpeechRate(1.02f)
-            tts?.setPitch(1.06f)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    _isSpeaking.value = true
-                    startLipSyncLoop()
-                }
-
-                override fun onDone(utteranceId: String?) {
-                    stopLipSyncLoop()
-                    _isSpeaking.value = false
-                    if (continuousMode && !isMuted) {
-                        scheduleContinuousRestart(500L)
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    stopLipSyncLoop()
-                    _isSpeaking.value = false
-                }
-            })
-            refreshInstalledVoices()
-        }
-    }
-
-    fun refreshInstalledVoices() {
-        val engine = tts ?: return
-        if (!ttsReady) return
-        val voices: Set<Voice> = try {
-            engine.voices.orEmpty()
-        } catch (_: Exception) {
-            emptySet()
-        }
-
-        val options = voices
-            .filter { v ->
-                val lang = v.locale?.language.orEmpty()
-                (lang == "en" || lang == "hi") && !v.isNetworkConnectionRequired
-            }
-            .sortedWith(compareBy<Voice> { it.locale.language }.thenBy { it.name })
-            .take(18)
-            .mapIndexed { idx, v ->
-                val langLabel = if (v.locale.language == "hi") "Hindi" else "English (${v.locale.country.ifBlank { "Global" }})"
-                DeviceVoiceOption(
-                    name = v.name,
-                    label = "Voice ${idx + 1} · $langLabel",
-                    localeTag = v.locale.toLanguageTag()
-                )
-            }
-        _availableVoices.value = options
-    }
-
-    fun setPreferredVoice(voiceName: String) {
-        preferredVoiceName = voiceName
-    }
-
-    fun setMuted(muted: Boolean) {
-        isMuted = muted
-        if (muted) {
+    fun setLiveSessionActive(active: Boolean) {
+        liveSessionActive = active
+        if (!active) {
             stopListening()
+            stopPlayback()
         }
     }
 
-    fun setSpeakerphone(enabled: Boolean) {
-        try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioManager?.mode = if (enabled) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
-            @Suppress("DEPRECATION")
-            audioManager?.isSpeakerphoneOn = enabled
-        } catch (_: Exception) {
-        }
-    }
-
-    fun speak(rawText: String, forceHindi: Boolean = false) {
-        if (!ttsReady) return
-        val speakable = sanitizeForSpeech(rawText)
-        if (speakable.isBlank()) return
-
-        val engine = tts ?: return
-        val useHindi = forceHindi || AmeliaAiClient.looksLikeHindi(speakable)
-
-        try {
-            val installed = engine.voices.orEmpty()
-            val selected = if (preferredVoiceName.isNotBlank() && !useHindi) {
-                installed.firstOrNull { it.name == preferredVoiceName }
-            } else {
-                null
-            }
-
-            if (selected != null) {
-                engine.voice = selected
-            } else {
-                val locale = if (useHindi) Locale("hi", "IN") else Locale("en", "IN")
-                val res = engine.setLanguage(locale)
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine.setLanguage(Locale.US)
-                }
-            }
-            engine.speak(speakable, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
-        } catch (_: Exception) {
-            _isSpeaking.value = false
-        }
-    }
-
-    fun stopSpeaking() {
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-        }
-        stopLipSyncLoop()
-        _isSpeaking.value = false
-    }
-
-    fun startListening(
-        continuous: Boolean = false,
-        wakeWordOnlyMode: Boolean = false,
-        preferHindi: Boolean = false,
-        onResult: (transcript: String, triggeredByWakeWord: Boolean) -> Unit
-    ) {
-        if (isMuted) return
-        continuousMode = continuous
-        wakeWordOnly = wakeWordOnlyMode
-        onFinalSpeechResult = onResult
-
+    fun startListening(preferHindi: Boolean = false) {
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                _voiceStatusNote.value = "Speech recognition isn't available on this device."
-                _isListening.value = false
+                onStatusUpdate("Speech recognition is not available on this device.")
                 return@post
             }
+            stopPlaybackInternal()
+            currentRecognitionLocale = if (preferHindi) "hi-IN" else "en-IN"
+            startRecognizerInternal()
+        }
+    }
 
-            stopSpeaking()
-            destroyRecognizerOnMain()
+    fun stopListening() {
+        mainHandler.post {
+            _isListening.value = false
+            _partialTranscript.value = ""
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {
+                // Ignore recognizer cancellation errors
+            }
+        }
+    }
 
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+    /**
+     * Plays 16-bit signed mono PCM audio returned by Gemini Native Audio TTS API.
+     * Computes real-time RMS per audio chunk to drive mouth lip-sync & the pink edge light.
+     */
+    fun playPcmAudio(
+        pcmBytes: ByteArray,
+        sampleRateHz: Int = 24000,
+        onComplete: () -> Unit = {}
+    ) {
+        stopListening()
+        stopPlaybackInternal()
+
+        if (pcmBytes.isEmpty()) {
+            mainHandler.post(onComplete)
+            return
+        }
+
+        stopPlaybackFlag.set(false)
+        _isSpeaking.value = true
+
+        playbackThread = Thread {
+            var track: AudioTrack? = null
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRateHz,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+
+                val format = AudioFormat.Builder()
+                    .setSampleRate(sampleRateHz)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                audioTrack = track
+                track.play()
+
+                val chunkSize = 2400 // ~50ms of 24kHz 16-bit mono audio
+                var offset = 0
+                while (offset < pcmBytes.size && !stopPlaybackFlag.get()) {
+                    val toWrite = minOf(chunkSize, pcmBytes.size - offset)
+                    val written = track.write(pcmBytes, offset, toWrite)
+                    if (written <= 0) break
+
+                    val rms = computePcm16Rms(pcmBytes, offset, written)
+                    val normalized = (rms / 6500f).coerceIn(0.08f, 1f)
+                    _mouthOpenness.value = normalized
+                    onAmplitudeChanged(normalized)
+                    offset += written
+                }
+            } catch (_: Exception) {
+                // Handled gracefully
+            } finally {
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (_: Exception) {
+                    // Ignore release error
+                }
+                if (audioTrack === track) {
+                    audioTrack = null
+                }
+                _mouthOpenness.value = 0f
+                _isSpeaking.value = false
+                onAmplitudeChanged(0f)
+
+                mainHandler.post {
+                    onComplete()
+                    if (liveSessionActive && !stopPlaybackFlag.get()) {
+                        mainHandler.postDelayed({
+                            if (liveSessionActive && !_isSpeaking.value) {
+                                startRecognizerInternal()
+                            }
+                        }, 350L)
+                    }
+                }
+            }
+        }.apply {
+            name = "AmeliaApiVoicePlayer"
+            start()
+        }
+    }
+
+    fun stopPlayback() {
+        stopPlaybackInternal()
+    }
+
+    private fun stopPlaybackInternal() {
+        stopPlaybackFlag.set(true)
+        try {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.stop()
+        } catch (_: Exception) {
+            // Ignore
+        }
+        playbackThread = null
+        _isSpeaking.value = false
+        _mouthOpenness.value = 0f
+        onAmplitudeChanged(0f)
+    }
+
+    private fun startRecognizerInternal() {
+        if (_isSpeaking.value) return
+        try {
+            speechRecognizer?.destroy()
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
             speechRecognizer = recognizer
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     _isListening.value = true
-                    _voiceStatusNote.value = if (wakeWordOnly) "Say \"Hey Amelia\"…" else "Listening…"
+                    _partialTranscript.value = ""
                 }
 
                 override fun onBeginningOfSpeech() {
@@ -226,56 +217,52 @@ class AmeliaVoiceEngine(
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                    _voiceAmplitude.value = normalized
+                    // Gentle reactivity while listening
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
-                    _voiceAmplitude.value = 0f
+                    _isListening.value = false
                 }
 
                 override fun onError(error: Int) {
                     _isListening.value = false
-                    _voiceAmplitude.value = 0f
-                    if (continuousMode && !isMuted && !_isSpeaking.value) {
-                        scheduleContinuousRestart(900L)
-                    } else if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        _voiceStatusNote.value = "Tap mic to speak again"
+                    _partialTranscript.value = ""
+                    // Re-arm ONLY if Rio explicitly has an active live session running
+                    if (liveSessionActive && !_isSpeaking.value &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    ) {
+                        mainHandler.postDelayed({
+                            if (liveSessionActive && !_isSpeaking.value) {
+                                startRecognizerInternal()
+                            }
+                        }, 600L)
+                    } else if (!liveSessionActive) {
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone permission to talk to Amelia."
+                            SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — tap the mic to try again."
+                            else -> ""
+                        }
+                        if (msg.isNotBlank()) onStatusUpdate(msg)
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
                     _isListening.value = false
-                    _voiceAmplitude.value = 0f
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                    val best = matches.firstOrNull()?.trim().orEmpty()
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
                     _partialTranscript.value = ""
-
-                    if (best.isNotBlank()) {
-                        val lower = best.lowercase()
-                        val hasWakeWord = lower.contains("hey amelia") ||
-                            lower.contains("hi amelia") ||
-                            lower.contains("amelia") ||
-                            best.contains("अमेलिया")
-
-                        if (wakeWordOnly) {
-                            if (hasWakeWord) {
-                                val stripped = best
-                                    .replace(Regex("(?i)(hey|hi|ok|hello)?\\s*amelia[,\\s]*"), "")
-                                    .replace("हे अमेलिया", "")
-                                    .replace("अमेलिया", "")
-                                    .trim()
-                                onFinalSpeechResult?.invoke(stripped.ifBlank { "Hey Amelia" }, true)
-                            } else if (continuousMode && !isMuted) {
-                                scheduleContinuousRestart(650L)
-                            }
-                        } else {
-                            onFinalSpeechResult?.invoke(best, hasWakeWord)
-                        }
-                    } else if (continuousMode && !isMuted && !_isSpeaking.value) {
-                        scheduleContinuousRestart(700L)
+                    if (spoken.isNotBlank()) {
+                        onRecognizedText(spoken)
+                    } else if (liveSessionActive && !_isSpeaking.value) {
+                        mainHandler.postDelayed({
+                            if (liveSessionActive && !_isSpeaking.value) startRecognizerInternal()
+                        }, 500L)
                     }
                 }
 
@@ -283,6 +270,7 @@ class AmeliaVoiceEngine(
                     val partial = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
+                        ?.trim()
                         .orEmpty()
                     if (partial.isNotBlank()) {
                         _partialTranscript.value = partial
@@ -294,87 +282,45 @@ class AmeliaVoiceEngine(
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (preferHindi) "hi-IN" else "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentRecognitionLocale)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
             }
-            try {
-                recognizer.startListening(intent)
-            } catch (_: Exception) {
-                _isListening.value = false
-            }
-        }
-    }
-
-    fun stopListening() {
-        continuousMode = false
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.post {
-            destroyRecognizerOnMain()
-            _isListening.value = false
-            _voiceAmplitude.value = 0f
-            _partialTranscript.value = ""
-        }
-    }
-
-    private fun scheduleContinuousRestart(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (continuousMode && !isMuted && !_isSpeaking.value) {
-                val cb = onFinalSpeechResult ?: return@postDelayed
-                startListening(
-                    continuous = true,
-                    wakeWordOnlyMode = wakeWordOnly,
-                    preferHindi = false,
-                    onResult = cb
-                )
-            }
-        }, delayMs)
-    }
-
-    private fun destroyRecognizerOnMain() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            recognizer.startListening(intent)
         } catch (_: Exception) {
-        } finally {
-            speechRecognizer = null
+            _isListening.value = false
+            onStatusUpdate("Could not start microphone listener.")
         }
     }
 
-    private fun startLipSyncLoop() {
-        lipSyncJob?.cancel()
-        lipSyncJob = scope.launch(Dispatchers.Default) {
-            var phase = 0.0
-            while (isActive && _isSpeaking.value) {
-                val wave = 0.48 + 0.32 * sin(phase) + 0.20 * sin(phase * 2.37 + 0.9)
-                _mouthOpenness.value = wave.toFloat().coerceIn(0.08f, 1f)
-                phase += 0.42
-                delay(48L)
+    private fun computePcm16Rms(bytes: ByteArray, offset: Int, length: Int): Float {
+        if (length < 2) return 0f
+        var sumSquares = 0.0
+        var count = 0
+        var i = offset
+        val end = offset + length - 1
+        while (i < end) {
+            val lo = bytes[i].toInt() and 0xFF
+            val hi = bytes[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            sumSquares += sample.toDouble() * sample.toDouble()
+            count++
+            i += 2
+        }
+        return if (count == 0) 0f else sqrt(sumSquares / count).toFloat()
+    }
+
+    fun destroy() {
+        liveSessionActive = false
+        stopPlaybackInternal()
+        mainHandler.post {
+            try {
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            } catch (_: Exception) {
+                // Ignore
             }
-            _mouthOpenness.value = 0f
         }
-    }
-
-    private fun stopLipSyncLoop() {
-        lipSyncJob?.cancel()
-        lipSyncJob = null
-        _mouthOpenness.value = 0f
-    }
-
-    private fun sanitizeForSpeech(text: String): String {
-        val withoutCode = text.replace(Regex("```[\\s\\S]*?```"), " I've written the code for you — tap View code to check it out. ")
-        return withoutCode
-            .replace(Regex("[*_#`~]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
-
-    fun release() {
-        stopListening()
-        stopSpeaking()
-        tts?.shutdown()
-        tts = null
     }
 }

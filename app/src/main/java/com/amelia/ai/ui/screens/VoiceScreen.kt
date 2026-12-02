@@ -1,10 +1,13 @@
 package com.amelia.ai.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,89 +24,54 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Hearing
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pin
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.amelia.ai.accessibility.OverlayMode
-import com.amelia.ai.data.prefs.AmeliaUserSettings
 import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
 import com.amelia.ai.ui.components.AmeliaGradientButton
+import com.amelia.ai.ui.theme.AmeliaCallRed
 import com.amelia.ai.ui.theme.AmeliaWarningAmber
 import com.amelia.ai.ui.theme.LocalAmeliaColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(
-    settings: AmeliaUserSettings,
+    userName: String,
     isListening: Boolean,
     isSpeaking: Boolean,
+    isLiveSessionActive: Boolean,
     isAccessibilityEnabled: Boolean,
-    overlayMode: OverlayMode = OverlayMode.NONE,
-    floatingMicVisible: Boolean = false,
-    voiceAmplitude: Float,
+    hasAnyApiKey: Boolean,
     partialTranscript: String,
-    lastAmeliaSpeech: String,
-    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
-    onTapTalk: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit,
-    onToggleAlwaysListening: (Boolean) -> Unit,
-    onRunCommand: (String) -> Unit,
-    onToggleNumbersOverlay: () -> Unit = {},
-    onToggleGridOverlay: () -> Unit = {},
-    onToggleFloatingMic: () -> Unit = {},
-    onOpenVideoCall: () -> Unit,
-    onOpenAccessibilitySetup: () -> Unit,
-    onRegisterScreenItems: (List<String>) -> Unit
+    lastSpokenText: String,
+    lastAmeliaReply: String,
+    voiceNotice: String,
+    onToggleLiveSession: () -> Unit,
+    onTapMic: () -> Unit,
+    onOpenPermissionsSetup: () -> Unit,
+    onOpenApiKeys: () -> Unit,
+    onQuickVoiceAction: (String) -> Unit
 ) {
     val colors = LocalAmeliaColors.current
-    var showCallDialog by remember { mutableStateOf(false) }
-    var phoneInput by remember { mutableStateOf("") }
-
-    val numberedActions = listOf(
-        Triple(1, "Open YouTube", "Open YouTube"),
-        Triple(2, "Play trending songs", "Play trending songs on YouTube"),
-        Triple(3, "Play music", "Play music"),
-        Triple(4, "What's on my screen?", "What's on my screen?"),
-        Triple(5, "Start Video Call", "Start video call"),
-        Triple(6, "Call a phone number", "__CALL_DIALOG__")
-    )
-
-    LaunchedEffect(Unit) {
-        onRegisterScreenItems(numberedActions.map { it.second })
-    }
 
     Box(
         modifier = Modifier
@@ -114,12 +82,14 @@ fun VoiceScreen(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .widthIn(max = 580.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -127,245 +97,198 @@ fun VoiceScreen(
             ) {
                 Column {
                     Text(
-                        text = "Voice & Commands",
-                        style = MaterialTheme.typography.headlineMedium,
+                        text = "Voice & Live Session",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Hindi & English · Natural voice control",
+                        text = "API voice only · Hindi & English · Pink edge light across apps",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
                 }
+            }
 
+            // Concise no-key banner if user hasn't added a key yet
+            if (!hasAnyApiKey) {
                 Surface(
-                    modifier = Modifier
-                        .testTag("voice_video_call_pill")
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenVideoCall),
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color.Transparent
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.accentPink.copy(alpha = 0.55f))
                 ) {
                     Row(
                         modifier = Modifier
-                            .background(colors.primaryGradient)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Videocam, contentDescription = "Video Call", tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Video", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                        Icon(Icons.Filled.Key, contentDescription = null, tint = colors.accentPink, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Add a free Gemini key for Amelia's API voice.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenApiKeys),
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.accentPink
+                        ) {
+                            Text(
+                                text = "Add key",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Cross-App Screen Control (AccessibilityService + Show Numbers / Show Grid) Card
+            // Live Session Card (Active-only background service + pink edge light)
             AmeliaGlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("voice_accessibility_card"),
-                cornerRadius = 18.dp,
-                contentPadding = PaddingValues(14.dp),
-                onClick = onOpenAccessibilitySetup
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    AmeliaGlowingOrb(
+                        size = 128.dp,
+                        isListening = isListening,
+                        isSpeaking = isSpeaking,
+                        onClick = null
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val liveLabel = when {
+                        isLiveSessionActive && isSpeaking -> "Live session · Amelia is speaking"
+                        isLiveSessionActive && isListening -> "Live session · Listening across apps…"
+                        isLiveSessionActive -> "Live session active · Pink edge light ON"
+                        isListening -> "Listening to you, $userName…"
+                        isSpeaking -> "Amelia is speaking…"
+                        else -> "Start a live session or tap to talk once"
+                    }
+
+                    Text(
+                        text = liveLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isLiveSessionActive || isListening || isSpeaking) colors.accentPink else colors.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (partialTranscript.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "“$partialTranscript”",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                    } else if (voiceNotice.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = voiceNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isLiveSessionActive) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                                    .testTag("voice_end_live_session_button")
+                                    .clip(RoundedCornerShape(25.dp))
+                                    .background(Brush.horizontalGradient(listOf(AmeliaCallRed, Color(0xFFDC2626))))
+                                    .clickable(onClick = onToggleLiveSession),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "End Live Session",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else {
+                            AmeliaGradientButton(
+                                text = "Start Live Session",
+                                icon = Icons.Filled.GraphicEq,
+                                onClick = onToggleLiveSession,
+                                modifier = Modifier.weight(1f),
+                                testTag = "voice_start_live_session_button"
+                            )
+                        }
+
+                        // Single tap-to-talk mic button
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(52.dp)
+                                .testTag("voice_mic_button")
+                                .shadow(6.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isAccessibilityEnabled) colors.onlineGreen.copy(alpha = 0.2f)
-                                    else AmeliaWarningAmber.copy(alpha = 0.2f)
-                                ),
+                                    if (isListening) Brush.linearGradient(listOf(AmeliaCallRed, colors.accentPink))
+                                    else colors.primaryGradient
+                                )
+                                .clickable(onClick = onTapMic),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AccessibilityNew,
-                                contentDescription = "Screen control status",
-                                tint = if (isAccessibilityEnabled) colors.onlineGreen else AmeliaWarningAmber,
-                                modifier = Modifier.size(22.dp)
+                                imageVector = if (isListening) Icons.Filled.Stop else Icons.Filled.Mic,
+                                contentDescription = if (isListening) "Stop listening" else "Tap to talk once",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "Amelia listens only while a live session is active or when you tap the mic — never 24/7.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Transcript & Reply card
+            if (lastSpokenText.isNotBlank() || lastAmeliaReply.isNotBlank()) {
+                AmeliaGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (lastSpokenText.isNotBlank()) {
                             Text(
-                                text = if (isAccessibilityEnabled) "Whole-Phone Control Active" else "Enable Whole-Phone Control",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = if (isAccessibilityEnabled) "Say \"show numbers\", \"show grid\", or any number in every app" else "Tap to switch on Amelia in Accessibility Settings",
+                                text = "$userName: $lastSpokenText",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
                         }
-                        Text(
-                            text = if (isAccessibilityEnabled) "ON" else "Setup",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isAccessibilityEnabled) colors.onlineGreen else colors.accentPink
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OverlayQuickPill(
-                            label = if (overlayMode == OverlayMode.NUMBERS) "Hide Numbers" else "Show Numbers",
-                            icon = Icons.Filled.Pin,
-                            active = overlayMode == OverlayMode.NUMBERS,
-                            onClick = onToggleNumbersOverlay,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("voice_toggle_numbers_pill")
-                        )
-                        OverlayQuickPill(
-                            label = if (overlayMode == OverlayMode.GRID) "Hide Grid" else "Show Grid",
-                            icon = Icons.Filled.GridOn,
-                            active = overlayMode == OverlayMode.GRID,
-                            onClick = onToggleGridOverlay,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("voice_toggle_grid_pill")
-                        )
-                        OverlayQuickPill(
-                            label = if (floatingMicVisible) "Orb ON" else "Float Orb",
-                            icon = Icons.Filled.Mic,
-                            active = floatingMicVisible,
-                            onClick = onToggleFloatingMic,
-                            modifier = Modifier
-                                .weight(0.9f)
-                                .testTag("voice_toggle_floating_mic_pill")
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            AmeliaGlowingOrb(
-                size = 168.dp,
-                isListening = isListening,
-                isSpeaking = isSpeaking,
-                amplitude = voiceAmplitude,
-                onClick = onTapTalk
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = when {
-                    isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                    isListening -> "Listening — speak in English or Hindi…"
-                    isSpeaking -> "Amelia is speaking…"
-                    else -> lastAmeliaSpeech
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isListening || isSpeaking) colors.accentPink else colors.textSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            AmeliaGradientButton(
-                text = if (isListening) "Stop Listening" else "Tap to Talk",
-                icon = if (isListening) Icons.Filled.Stop else Icons.Filled.Mic,
-                onClick = onTapTalk,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "voice_tap_to_talk_button"
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    VoiceToggleRow(
-                        icon = Icons.Filled.RecordVoiceOver,
-                        title = "Wake word \"Hey Amelia\"",
-                        subtitle = "Respond automatically when you say Hey Amelia",
-                        checked = settings.wakeWordEnabled,
-                        onCheckedChange = onToggleWakeWord,
-                        testTag = "voice_wake_word_switch"
-                    )
-                    VoiceToggleRow(
-                        icon = Icons.Filled.Hearing,
-                        title = "Always-listening mode",
-                        subtitle = "Keep listening continuously while Amelia is open",
-                        checked = settings.alwaysListening,
-                        onCheckedChange = onToggleAlwaysListening,
-                        testTag = "voice_always_listening_switch"
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text(
-                text = "Tap by Number (say \"tap 1\" – \"tap 6\")",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.textPrimary,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val icons = listOf(
-                Icons.Filled.PlayCircle,
-                Icons.Filled.MusicNote,
-                Icons.Filled.MusicNote,
-                Icons.Filled.Visibility,
-                Icons.Filled.Videocam,
-                Icons.Filled.Call
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                numberedActions.forEachIndexed { idx, (num, label, command) ->
-                    AmeliaGlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        onClick = {
-                            if (command == "__CALL_DIALOG__") {
-                                showCallDialog = true
-                            } else {
-                                onRunCommand(command)
-                            }
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primaryGradient),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$num",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Icon(
-                                imageVector = icons[idx],
-                                contentDescription = null,
-                                tint = colors.accentPink,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                        if (lastAmeliaReply.isNotBlank()) {
                             Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                text = "Amelia: $lastAmeliaReply",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary
                             )
                         }
@@ -373,147 +296,109 @@ fun VoiceScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column {
+            // Guided Permissions & Default Assistant Status Card
+            AmeliaGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_permissions_setup_card"),
+                contentPadding = PaddingValues(14.dp),
+                onClick = onOpenPermissionsSetup
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isAccessibilityEnabled) colors.onlineGreen.copy(alpha = 0.18f)
+                                else AmeliaWarningAmber.copy(alpha = 0.18f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Security,
+                            contentDescription = null,
+                            tint = if (isAccessibilityEnabled) colors.onlineGreen else AmeliaWarningAmber,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Permissions & Default Assistant",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = if (isAccessibilityEnabled) {
+                                "Invisible screen control & pink edge light ready"
+                            } else {
+                                "Tap to enable Accessibility, Default Assistant & permissions"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isAccessibilityEnabled) colors.onlineGreen else colors.textSecondary
+                        )
+                    }
                     Text(
-                        text = "Built-in Voice Navigation Commands",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Setup",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = colors.accentPink
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+
+            // Quick voice action examples
+            AmeliaGlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "• Show Numbers (any app): \"show numbers\", \"hide numbers\", say \"7\" or \"seven\" or \"tap 7\"\n" +
-                            "• Show Grid (any app): \"show grid\", \"hide grid\", say \"14\" or \"grid 14\"\n" +
-                            "• Scroll & navigate: \"down\", \"up\", \"double down\", \"double up\", \"double\" (= up), \"right\", \"wrong\" (= left), \"go back\", \"go home\"\n" +
-                            "• Tap & type: \"tap Search\", \"tap Play\", \"type hello\", \"search lofi songs\"\n" +
-                            "• Multi-step: \"open YouTube and show numbers\", \"open WhatsApp and tap Search\"\n" +
-                            "• Launch & read: \"open YouTube\", \"play trending songs\", \"call 9876543210\", \"what's on my screen?\"",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Try saying to Amelia",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    val quickCommands = listOf(
+                        "What's on my screen?",
+                        "Open YouTube",
+                        "Open Acode",
+                        "Open Termux",
+                        "Scroll down",
+                        "Delete one word",
+                        "Delete last message",
+                        "Clear chat"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        quickCommands.forEach { cmd ->
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onQuickVoiceAction(cmd) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.cardBorder)
+                            ) {
+                                Text(
+                                    text = cmd,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Also supports: \"Call <name>\", \"Play <song> on YouTube\", \"Type and send <prompt>\", \"Send message to <name> saying <text>\", \"Delete one letter\", \"Make a picture of <idea>\".",
+                        style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-        }
-    }
-
-    if (showCallDialog) {
-        AlertDialog(
-            onDismissRequest = { showCallDialog = false },
-            containerColor = colors.surfaceCard,
-            title = { Text("Voice / Quick Call", color = colors.textPrimary) },
-            text = {
-                OutlinedTextField(
-                    value = phoneInput,
-                    onValueChange = { phoneInput = it },
-                    label = { Text("Phone number") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val cleaned = phoneInput.trim()
-                        showCallDialog = false
-                        if (cleaned.isNotBlank()) {
-                            onRunCommand("call $cleaned")
-                        }
-                    }
-                ) {
-                    Text("Call", color = colors.accentPink)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCallDialog = false }) {
-                    Text("Cancel", color = colors.textSecondary)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun VoiceToggleRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
-    val colors = LocalAmeliaColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.accentPink,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = colors.accentPink
-            )
-        )
-    }
-}
-
-@Composable
-private fun OverlayQuickPill(
-    label: String,
-    icon: ImageVector,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalAmeliaColors.current
-    Surface(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (active) Color.Transparent else colors.surfaceElevated
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (active) Modifier.background(colors.primaryGradient)
-                    else Modifier
-                )
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (active) Color.White else colors.accentPink,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (active) Color.White else colors.textPrimary,
-                maxLines = 1
-            )
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

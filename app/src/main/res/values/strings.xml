@@ -1,20 +1,19 @@
 <resources>
     <string name="app_name">Amelia</string>
     <string name="welcome_to_amelia">Welcome to Amelia</string>
-    <string name="continue_with_google">Continue with Google</string>
-    <string name="continue_with_email">Or continue with email</string>
+    <string name="continue_with_email">Your name &amp; optional email</string>
     <string name="continue_btn">Continue</string>
     <string name="meet_amelia">Meet Amelia</string>
     <string name="meet_amelia_subtitle">A real friend on your phone. She talks like a person, sees your screen, and remembers everything you tell her.</string>
     <string name="feature_voice_title">Talks like a real person</string>
-    <string name="feature_voice_desc">Natural Hindi &amp; English voice — warm, short, never robotic</string>
+    <string name="feature_voice_desc">Natural Hindi &amp; English API voice — warm, short, never robotic</string>
     <string name="feature_screen_title">Sees everything on your screen</string>
-    <string name="feature_screen_desc">Reads on-screen items, photos, and responds to voice commands</string>
+    <string name="feature_screen_desc">Quietly reads your screen in live sessions and taps or types for you</string>
     <string name="feature_memory_title">Remembers what you tell her</string>
-    <string name="feature_memory_desc">Private on-device long-term memory saved right on your phone</string>
+    <string name="feature_memory_desc">Private on-device long-term memory up to 300 MB saved right on your phone</string>
     <string name="get_started">Get started</string>
     <string name="hello_rio">Hello, Rio</string>
-    <string name="im_listening">I\'m listening — just talk to me</string>
+    <string name="im_listening">Tap the mic whenever you want to talk</string>
     <string name="nav_home">Home</string>
     <string name="nav_chat">Chat</string>
     <string name="nav_voice">Voice</string>
@@ -24,6 +23,12 @@
     <string name="chat_greeting">Hello, Rio — how are you?</string>
     <string name="type_message_hint">Message Amelia…</string>
     <string name="about_amelia_text">About Amelia… Made for Rio</string>
-    <string name="accessibility_service_label">Amelia Voice &amp; Screen Control</string>
-    <string name="accessibility_service_description">Lets Amelia show number badges and a numbered grid over every app, read what is on your screen, tap any text, icon, or number by voice, scroll, and go back across your phone.</string>
+    <string name="accessibility_service_label">Amelia Live Screen &amp; Voice Actions</string>
+    <string name="accessibility_service_description">Lets Amelia quietly read your screen during a live session, tap buttons, type or edit prompts, open apps, and display a gentle pink edge light while a live session is active.</string>
+    <string name="assistant_service_label">Amelia Assistant</string>
+    <string name="live_session_channel_name">Amelia Live Session</string>
+    <string name="live_session_channel_desc">Shown only while an active Amelia live voice session is running.</string>
+    <string name="live_session_notification_title">Amelia Live Session active</string>
+    <string name="live_session_notification_text">Amelia is listening and ready across apps. Tap End to stop.</string>
+    <string name="live_session_end_action">End</string>
 </resources>

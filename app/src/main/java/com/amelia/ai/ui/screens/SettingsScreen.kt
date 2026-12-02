@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,8 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -34,8 +37,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -50,7 +53,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,10 +68,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amelia.ai.data.ai.AiProvider
+import com.amelia.ai.data.ai.FirebaseAiSetupStatus
 import com.amelia.ai.data.ai.KeyImportParser
 import com.amelia.ai.data.ai.ModelCatalog
 import com.amelia.ai.data.local.ApiKeySlotEntity
 import com.amelia.ai.data.prefs.AmeliaUserSettings
+import com.amelia.ai.data.security.ApiKeyCrypto
 import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
 import com.amelia.ai.ui.components.AmeliaGradientButton
@@ -77,24 +81,23 @@ import com.amelia.ai.ui.theme.AmeliaAccentTheme
 import com.amelia.ai.ui.theme.AmeliaWarningAmber
 import com.amelia.ai.ui.theme.JetBrainsMonoFont
 import com.amelia.ai.ui.theme.LocalAmeliaColors
-import com.amelia.ai.voice.DeviceVoiceOption
 import java.time.LocalDate
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AmeliaUserSettings,
     apiKeySlots: List<ApiKeySlotEntity>,
-    availableVoices: List<DeviceVoiceOption>,
+    firebaseSetupStatus: FirebaseAiSetupStatus = FirebaseAiSetupStatus(),
     savedSnippetsCount: Int,
     isAccessibilityEnabled: Boolean,
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    onUseFirebaseGemini: () -> Unit = {},
     onUpdateUserName: (String) -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSelectAccentTheme: (String) -> Unit,
     onSelectVoice: (String) -> Unit,
-    onTestVoice: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit,
-    onToggleAlwaysListening: (Boolean) -> Unit,
+    onTestApiVoice: () -> Unit,
     onToggleLongTermMemory: (Boolean) -> Unit,
     onSaveApiKeySlot: (Int, String, AiProvider, String, String, String) -> Unit,
     onDeleteApiKeySlot: (Int) -> Unit,
@@ -102,9 +105,8 @@ fun SettingsScreen(
     onImportJsonFile: () -> Unit,
     onImportJsonText: (String) -> Unit,
     onOpenCodeViewer: () -> Unit,
-    onOpenAccessibilitySetup: () -> Unit,
-    onClearAllMemory: () -> Unit,
-    onRegisterScreenItems: (List<String>) -> Unit
+    onOpenPermissionsSetup: () -> Unit,
+    onClearAllMemory: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
     var showAddKeyDialog by remember { mutableStateOf(false) }
@@ -115,10 +117,6 @@ fun SettingsScreen(
     var showAllSlotsDialog by remember { mutableStateOf(false) }
 
     val today = remember { LocalDate.now().toString() }
-
-    LaunchedEffect(Unit) {
-        onRegisterScreenItems(listOf("Dark mode", "Test voice", "Screen Control", "Add a key", "Import JSON", "Code Viewer"))
-    }
 
     Box(
         modifier = Modifier
@@ -137,26 +135,26 @@ fun SettingsScreen(
         ) {
             Text(
                 text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.textPrimary
             )
 
-            // 1. Profile card (Amelia, Version 1.0)
+            // 1. Profile card (Amelia v4.0)
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AmeliaGlowingOrb(size = 64.dp)
+                    AmeliaGlowingOrb(size = 58.dp, animate = false)
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Amelia",
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Version 1.0 · Friend to ${settings.userName}",
+                            text = "Version 4.0 · Friend to ${settings.userName}",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -177,8 +175,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Appearance (Dark mode switch, Theme colour)
-            SettingsSectionTitle("Appearance")
+            // 2. Appearance (Dark/Light + 6 labeled colour themes)
+            SettingsSectionTitle("Appearance & Themes")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Row(
@@ -190,7 +188,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Dark mode", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                             Text(
-                                text = if (settings.isDarkMode) "Deep purple-black night theme" else "Clean white & light grey day theme",
+                                text = if (settings.isDarkMode) "Deep purple-black night theme" else "High-contrast crisp light theme",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -208,44 +206,70 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = colors.cardBorder)
 
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Palette, contentDescription = null, tint = colors.accentPurple, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Theme colour", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text("Colour theme", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
+
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AmeliaAccentTheme.entries.forEach { preset ->
-                                val selected = settings.accentThemeId == preset.id
-                                Box(
+                                val selected = AmeliaAccentTheme.fromId(settings.accentThemeId) == preset
+                                Surface(
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(Brush.linearGradient(listOf(preset.primaryPink, preset.secondaryPurple)))
-                                        .border(
-                                            width = if (selected) 3.dp else 1.dp,
-                                            color = if (selected) colors.textPrimary else Color.Transparent,
-                                            shape = CircleShape
+                                        .testTag("theme_chip_${preset.id}")
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onSelectAccentTheme(preset.id) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) colors.accentPink.copy(alpha = 0.16f) else colors.surfaceElevated,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.accentPink else colors.cardBorder
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(preset.primaryPink, preset.secondaryPurple)
+                                                    )
+                                                )
+                                                .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
                                         )
-                                        .clickable { onSelectAccentTheme(preset.id) }
-                                )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = preset.displayName,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = colors.textPrimary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 3. Screen Control (AccessibilityService Setup)
-            SettingsSectionTitle("Screen Control (Accessibility)")
+            // 3. Permissions & Default Digital Assistant
+            SettingsSectionTitle("Permissions & Default Assistant")
             AmeliaGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_accessibility_setup"),
-                onClick = onOpenAccessibilitySetup
+                    .testTag("settings_permissions_setup"),
+                onClick = onOpenPermissionsSetup
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -256,115 +280,174 @@ fun SettingsScreen(
                             .size(44.dp)
                             .clip(CircleShape)
                             .background(
-                                if (isAccessibilityEnabled) colors.onlineGreen.copy(alpha = 0.2f)
-                                else AmeliaWarningAmber.copy(alpha = 0.2f)
+                                if (isAccessibilityEnabled) colors.onlineGreen.copy(alpha = 0.18f)
+                                else AmeliaWarningAmber.copy(alpha = 0.18f)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.AccessibilityNew,
-                            contentDescription = "Screen Control",
+                            imageVector = Icons.Filled.Security,
+                            contentDescription = "Permissions Setup",
                             tint = if (isAccessibilityEnabled) colors.onlineGreen else AmeliaWarningAmber
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "See Screen & Tap by Voice",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "App Permissions, Accessibility & Assistant",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
                         Text(
-                            text = if (isAccessibilityEnabled) "Active across all apps" else "Off — tap to open Accessibility setup",
+                            text = if (isAccessibilityEnabled) {
+                                "Accessibility & pink edge light active · Tap to manage"
+                            } else {
+                                "Set up permissions, Accessibility & Default Assistant"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isAccessibilityEnabled) colors.onlineGreen else colors.textSecondary
                         )
                     }
                     Text(
-                        text = if (isAccessibilityEnabled) "ON" else "Setup",
-                        color = if (isAccessibilityEnabled) colors.onlineGreen else colors.accentPink,
-                        style = MaterialTheme.typography.labelLarge
+                        text = "Open",
+                        color = colors.accentPink,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
                 }
             }
 
-            // 4. Voice (voice picker, Test voice, wake word "Hey Amelia" switch)
-            SettingsSectionTitle("Voice")
+            // 4. API Voice (No Google TTS fallback, no 24/7 loop)
+            SettingsSectionTitle("API Voice")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showVoicePickerDialog = true }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = colors.accentPink)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Voice picker", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text(
-                                text = availableVoices.firstOrNull { it.name == settings.selectedVoiceName }?.label
-                                    ?: "Auto (Natural English & Hindi)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                        TextButton(
-                            onClick = onTestVoice,
-                            modifier = Modifier.testTag("settings_test_voice_button")
-                        ) {
-                            Text("Test voice", color = colors.accentPink, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    HorizontalDivider(color = colors.cardBorder)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = colors.accentPurple)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Wake word \"Hey Amelia\"", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text("Hands-free voice wake activation", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
-                        Switch(
-                            checked = settings.wakeWordEnabled,
-                            onCheckedChange = onToggleWakeWord,
-                            modifier = Modifier.testTag("settings_wake_word_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.accentPink
-                            )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { showVoicePickerDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = colors.accentPink)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Amelia API voice", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                        val selectedVoice = ModelCatalog.apiVoices.firstOrNull {
+                            it.voiceId.equals(settings.selectedVoiceName, ignoreCase = true)
+                        } ?: ModelCatalog.apiVoices.first()
+                        Text(
+                            text = "${selectedVoice.displayName} · ${selectedVoice.style}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
                         )
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    TextButton(
+                        onClick = onTestApiVoice,
+                        modifier = Modifier.testTag("settings_test_voice_button")
                     ) {
-                        Spacer(modifier = Modifier.width(36.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Always listening (optional)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text("Continuous mic loop while Amelia is open", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
-                        Switch(
-                            checked = settings.alwaysListening,
-                            onCheckedChange = onToggleAlwaysListening,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.accentPink
-                            )
-                        )
+                        Text("Test voice", color = colors.accentPink, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // 5. API Keys (50 slots + Auto-rotation + JSON import + Add a key)
-            SettingsSectionTitle("API Keys · 50 Free Slots & Auto-Rotation")
+            // 5. Native Firebase AI Logic (Gemini without raw API keys) + App Check status
+            val usingFirebaseNative = settings.selectedProvider.equals(AiProvider.FIREBASE_GEMINI.id, ignoreCase = true)
+            SettingsSectionTitle("Firebase Gemini (Native)")
+            AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (firebaseSetupStatus.canUseNativeFirebaseGemini) {
+                                        colors.onlineGreen.copy(alpha = 0.18f)
+                                    } else {
+                                        AmeliaWarningAmber.copy(alpha = 0.18f)
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (firebaseSetupStatus.canUseNativeFirebaseGemini) {
+                                    Icons.Filled.CheckCircle
+                                } else {
+                                    Icons.Filled.AutoAwesome
+                                },
+                                contentDescription = "Firebase Gemini status",
+                                tint = if (firebaseSetupStatus.canUseNativeFirebaseGemini) {
+                                    colors.onlineGreen
+                                } else {
+                                    AmeliaWarningAmber
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Firebase AI Logic · ${firebaseSetupStatus.modeLabel}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = firebaseSetupStatus.detailMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (firebaseSetupStatus.projectId.isNotBlank()) {
+                                "Project: ${firebaseSetupStatus.projectId} · Memory stays local"
+                            } else {
+                                "No raw Gemini key in APK · Memory stays local"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            modifier = Modifier
+                                .testTag("settings_use_firebase_gemini_button")
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(enabled = !usingFirebaseNative) { onUseFirebaseGemini() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (usingFirebaseNative) {
+                                colors.onlineGreen.copy(alpha = 0.2f)
+                            } else {
+                                colors.accentPink
+                            },
+                            border = if (usingFirebaseNative) {
+                                BorderStroke(1.dp, colors.onlineGreen)
+                            } else {
+                                null
+                            }
+                        ) {
+                            Text(
+                                text = if (usingFirebaseNative) "Active" else "Use Firebase",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (usingFirebaseNative) colors.onlineGreen else Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. API Keys (50 encrypted slots + Auto-rotation + JSON import)
+            SettingsSectionTitle("API Keys · 50 Encrypted Free Slots")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -376,11 +459,11 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${apiKeySlots.size} / 50 key slots filled",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Auto-rotates to the next free key when one hits its daily limit.",
+                                text = "Encrypted via Android Keystore · Excluded from backup · Sent via x-goog-api-key header.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -408,9 +491,9 @@ fun SettingsScreen(
                             onClick = onImportJsonFile,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(54.dp)
+                                .height(52.dp)
                                 .testTag("settings_import_json_button"),
-                            shape = RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(26.dp),
                             border = BorderStroke(1.2.dp, colors.accentPink)
                         ) {
                             Icon(Icons.Filled.UploadFile, contentDescription = null, tint = colors.accentPink, modifier = Modifier.size(18.dp))
@@ -424,7 +507,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         TextButton(onClick = { showPasteJsonDialog = true }) {
-                            Text("Paste JSON / View format", color = colors.accentPurple)
+                            Text("Paste JSON / format", color = colors.accentPurple)
                         }
                         TextButton(onClick = { showAllSlotsDialog = true }) {
                             Text("View all 50 slots", color = colors.accentPink)
@@ -446,7 +529,7 @@ fun SettingsScreen(
                         }
                         if (apiKeySlots.size > 6) {
                             Text(
-                                text = "+ ${apiKeySlots.size - 6} more key slots configured (tap \"View all 50 slots\")",
+                                text = "+ ${apiKeySlots.size - 6} more encrypted key slots (tap \"View all 50 slots\")",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )
@@ -455,8 +538,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Code Viewer (separate option in Settings)
-            SettingsSectionTitle("Coding & HTML Preview")
+            // 6. Code Viewer & HTML Projects
+            SettingsSectionTitle("Coding & HTML Projects")
             AmeliaGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -480,19 +563,19 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Code Viewer & HTML Preview", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                         Text(
-                            text = "$savedSnippetsCount saved snippet${if (savedSnippetsCount == 1) "" else "s"} · Live HTML preview inside Amelia",
+                            text = "$savedSnippetsCount saved project${if (savedSnippetsCount == 1) "" else "s"} · Live preview & HTML export",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                     }
-                    Text("Open", color = colors.accentPink, style = MaterialTheme.typography.labelLarge)
+                    Text("Open", color = colors.accentPink, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
             }
 
-            // 7. Memory (long-term memory switch)
+            // 7. Memory (up to 300 MB local)
             SettingsSectionTitle("Memory")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -501,7 +584,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Long-term memory", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text("Saved privately on your phone (up to 30 MB)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("Private on-device memory (up to 300 MB)", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Switch(
                             checked = settings.longTermMemoryEnabled,
@@ -519,7 +602,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. About ("About Amelia… Made for Rio")
+            // 8. About
             SettingsSectionTitle("About")
             AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -531,11 +614,11 @@ fun SettingsScreen(
                     Column {
                         Text(
                             text = "About Amelia… Made for Rio",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Version 1.0 · 100% Free · Local memory · No subscriptions",
+                            text = "Version 4.0 · Firebase Gemini + 50 encrypted slots · Local 300 MB memory",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -567,49 +650,31 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showVoicePickerDialog = false },
             containerColor = colors.surfaceCard,
-            title = { Text("Choose Amelia's Voice", color = colors.textPrimary) },
+            title = { Text("Choose Amelia's API Voice", color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onSelectVoice("")
-                                showVoicePickerDialog = false
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (settings.selectedVoiceName.isBlank()) colors.accentPink.copy(alpha = 0.2f) else colors.surfaceElevated
-                    ) {
-                        Text(
-                            text = "Auto (Switches English & Hindi naturally)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                    availableVoices.forEach { voice ->
-                        val active = voice.name == settings.selectedVoiceName
+                    ModelCatalog.apiVoices.forEach { voice ->
+                        val active = voice.voiceId.equals(settings.selectedVoiceName, ignoreCase = true)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    onSelectVoice(voice.name)
+                                    onSelectVoice(voice.voiceId)
                                     showVoicePickerDialog = false
                                 },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (active) colors.accentPink.copy(alpha = 0.2f) else colors.surfaceElevated
+                            color = if (active) colors.accentPink.copy(alpha = 0.2f) else colors.surfaceElevated,
+                            border = BorderStroke(1.dp, if (active) colors.accentPink else colors.cardBorder)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Text(voice.label, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                Text(voice.name, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(voice.displayName, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                                Text(voice.style, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                             }
                         }
                     }
@@ -635,7 +700,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Paste your JSON or use \"Import JSON\" to load a .json file from your phone. Supports Gemini, OpenRouter, Groq, Hugging Face & custom OpenAI-compatible endpoints.",
+                        text = "Paste your JSON or use \"Import JSON\" to load a .json file. Keys are encrypted locally with Android Keystore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -674,7 +739,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showAllSlotsDialog = false },
             containerColor = colors.surfaceCard,
-            title = { Text("All 50 API Key Slots", color = colors.textPrimary) },
+            title = { Text("All 50 Encrypted API Key Slots", color = colors.textPrimary) },
             text = {
                 Column(
                     modifier = Modifier
@@ -787,10 +852,8 @@ private fun KeySlotRow(
 ) {
     val colors = LocalAmeliaColors.current
     val exhausted = slot.dailyExhaustedDate == today
-    val maskedKey = if (slot.apiKey.length > 10) {
-        "${slot.apiKey.take(5)}••••${slot.apiKey.takeLast(4)}"
-    } else {
-        "••••••••"
+    val maskedKey = remember(slot.apiKey) {
+        ApiKeyCrypto.maskForDisplay(slot.apiKey).ifBlank { "••••••••" }
     }
 
     Row(
@@ -851,12 +914,13 @@ private fun AddOrEditKeySlotDialog(
     val colors = LocalAmeliaColors.current
     var slotIndex by remember { mutableIntStateOf(initialSlot?.slotIndex ?: defaultSlotIndex) }
     var selectedProvider by remember {
-        mutableStateOf(
-            initialSlot?.let { AiProvider.fromId(it.provider) } ?: AiProvider.GEMINI
-        )
+        val initial = initialSlot?.let { AiProvider.fromId(it.provider) } ?: AiProvider.GEMINI
+        mutableStateOf(if (initial == AiProvider.FIREBASE_GEMINI) AiProvider.GEMINI else initial)
     }
     var label by remember { mutableStateOf(initialSlot?.label ?: "") }
-    var apiKey by remember { mutableStateOf(initialSlot?.apiKey ?: "") }
+    var apiKey by remember {
+        mutableStateOf(initialSlot?.let { ApiKeyCrypto.decrypt(it.apiKey) } ?: "")
+    }
     var baseUrl by remember { mutableStateOf(initialSlot?.baseUrl ?: selectedProvider.defaultBaseUrl) }
     var modelName by remember { mutableStateOf(initialSlot?.modelName ?: ModelCatalog.defaultModelFor(selectedProvider)) }
 
@@ -878,7 +942,9 @@ private fun AddOrEditKeySlotDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AiProvider.entries.forEach { provider ->
+                    AiProvider.entries
+                        .filter { it != AiProvider.FIREBASE_GEMINI }
+                        .forEach { provider ->
                         val active = selectedProvider == provider
                         Surface(
                             modifier = Modifier
@@ -911,7 +977,7 @@ private fun AddOrEditKeySlotDialog(
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key") },
+                    label = { Text("API Key (stored encrypted)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -919,7 +985,7 @@ private fun AddOrEditKeySlotDialog(
                     OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
-                        label = { Text("Endpoint URL (saved once)") },
+                        label = { Text("Endpoint URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -927,7 +993,7 @@ private fun AddOrEditKeySlotDialog(
                 OutlinedTextField(
                     value = modelName,
                     onValueChange = { modelName = it },
-                    label = { Text("Model name") },
+                    label = { Text("Model ID") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

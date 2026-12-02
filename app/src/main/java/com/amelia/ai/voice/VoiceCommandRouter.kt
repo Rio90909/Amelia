@@ -5,751 +5,614 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.amelia.ai.accessibility.AmeliaAccessibilityService
-import com.amelia.ai.accessibility.OverlayMode
 import com.amelia.ai.accessibility.ScrollDirection
-import com.amelia.ai.data.ai.AmeliaAiClient
+import kotlinx.coroutines.delay
 
-sealed interface ScreenNavAction {
-    data object ScrollDown : ScreenNavAction
-    data object ScrollUp : ScreenNavAction
-    data object DoubleScrollDown : ScreenNavAction
-    data object DoubleScrollUp : ScreenNavAction
-    data object MoveRight : ScreenNavAction
-    data object MoveLeft : ScreenNavAction
-    data object GoBack : ScreenNavAction
-    data class TapNumber(val number: Int) : ScreenNavAction
-    data object DescribeScreen : ScreenNavAction
-    data object OpenVideoCall : ScreenNavAction
-    data object OpenCodeViewer : ScreenNavAction
-    data object OpenAccessibilitySetup : ScreenNavAction
-}
-
-data class VoiceCommandOutcome(
+data class VoiceActionResult(
     val handled: Boolean,
-    val replyText: String = "",
-    val navAction: ScreenNavAction? = null,
-    val needsCallPermissionForNumber: String? = null,
-    val chainedSteps: List<String> = emptyList()
+    val ameliaReply: String = "",
+    val navigateToRoute: String? = null,
+    val shouldAskAiWithScreenContext: Boolean = false,
+    val screenContextSummary: String? = null,
+    val requiresAccessibilitySetup: Boolean = false,
+    val endLiveSession: Boolean = false,
+    val clearWholeChat: Boolean = false,
+    val deleteLastMessage: Boolean = false,
+    val deleteOneWordInApp: Boolean = false,
+    val deleteOneLetterInApp: Boolean = false,
+    val generateImagePrompt: String? = null
 )
 
-object VoiceCommandRouter {
+/**
+ * Full v4 Voice Command Router:
+ * Executes cross-app voice actions seamlessly (tap, open apps & coding IDEs, call contacts,
+ * search & play exact YouTube video, type & send AI prompts, delete letter/word/message/whole chat,
+ * send messages to contacts, make pictures, scroll, go back, read screen).
+ */
+class VoiceCommandRouter(private val context: Context) {
 
-    /**
-     * Routes a spoken utterance. Automatically detects compound multi-step commands
-     * like "Open YouTube and show numbers" or "Open WhatsApp and tap Search" so Amelia
-     * executes the full sequence autonomously across apps.
-     */
-    fun route(context: Context, rawUtterance: String, userName: String): VoiceCommandOutcome {
-        val clean = rawUtterance.trim()
-        if (clean.isBlank()) return VoiceCommandOutcome(handled = false)
+    suspend fun handleVoiceCommand(rawText: String, userName: String): VoiceActionResult {
+        val text = rawText.trim()
+        val lower = text.lowercase()
+        if (lower.isBlank()) return VoiceActionResult(handled = false)
 
-        // Check for compound multi-step commands ("Open YouTube and show numbers", "Scroll down then tap 3")
-        val compoundSteps = splitCompoundCommandsIfActionable(clean)
-        if (compoundSteps.size >= 2) {
-            return VoiceCommandOutcome(
+        // 0. End active live session
+        if (lower in listOf("end session", "stop session", "stop live session", "end live session", "bye amelia", "session band karo", "live band karo")) {
+            return VoiceActionResult(
                 handled = true,
-                chainedSteps = compoundSteps
+                ameliaReply = "Okay $userName, ending our live session now. Tap the mic anytime!",
+                endLiveSession = true
             )
         }
 
-        return routeSingleStep(context, clean, userName)
-    }
-
-    /**
-     * Executes a single voice command step across the entire phone using AmeliaAccessibilityService.
-     */
-    fun routeSingleStep(context: Context, rawUtterance: String, userName: String): VoiceCommandOutcome {
-        val clean = rawUtterance.trim()
-        val lower = clean.lowercase()
-            .replace(Regex("[.,!?]+$"), "")
-            .trim()
-        val isHindi = AmeliaAiClient.looksLikeHindi(clean)
-        val a11y = AmeliaAccessibilityService.instance
-        val activeOverlay = a11y?.getCurrentOverlayMode() ?: OverlayMode.NONE
-
-        // ---------------------------------------------------------------------
-        // 1. SHOW NUMBERS / HIDE NUMBERS / SHOW GRID / HIDE GRID (Whole-Phone Overlay)
-        // ---------------------------------------------------------------------
-        if (isShowNumbersCommand(lower, clean)) {
-            if (a11y != null) {
-                val count = a11y.showNumbersOverlay()
-                val msg = if (count > 0) {
-                    if (isHindi) "$count नंबर दिखा दिए हैं — बस नंबर बोलो।" else "Showing $count numbers. Just say a number to tap it."
-                } else {
-                    if (isHindi) "नंबर ओवरले चालू है, लेकिन इस स्क्रीन पर कोई बटन नहीं दिखा।" else "Numbers overlay is on, though I don't see tappable buttons on this screen yet."
-                }
-                return VoiceCommandOutcome(handled = true, replyText = msg)
-            }
-            return needsAccessibilityOutcome(
-                isHindi = isHindi,
-                hindiText = "हर ऐप पर नंबर दिखाने के लिए पहले Accessibility में Amelia को चालू करो।",
-                englishText = "Turn on Amelia in Accessibility Settings first so I can show numbers over every app!"
-            )
+        // 1. Multi-step chained commands ("open Acode and type hello", "open YouTube and scroll down")
+        val chainedParts = splitChainedCommand(text)
+        if (chainedParts.size > 1) {
+            return executeChainedSteps(chainedParts, userName)
         }
 
-        if (isHideNumbersCommand(lower, clean)) {
-            a11y?.hideOverlay()
-            return VoiceCommandOutcome(
+        // 2. Make a picture / image generation
+        extractImagePrompt(text)?.let { prompt ->
+            return VoiceActionResult(
                 handled = true,
-                replyText = if (isHindi) "नंबर हटा दिए हैं।" else "Numbers hidden."
+                ameliaReply = "Creating your picture now, $userName!",
+                generateImagePrompt = prompt
             )
         }
 
-        if (isShowGridCommand(lower, clean)) {
-            if (a11y != null) {
-                val totalCells = a11y.showGridOverlay()
-                val msg = if (isHindi) {
-                    "1 से $totalCells तक ग्रिड दिखा दिया है — टैप करने के लिए कोई भी नंबर बोलो।"
-                } else {
-                    "Grid is on with numbers 1 to $totalCells. Say any number to tap that spot."
-                }
-                return VoiceCommandOutcome(handled = true, replyText = msg)
-            }
-            return needsAccessibilityOutcome(
-                isHindi = isHindi,
-                hindiText = "स्क्रीन पर ग्रिड दिखाने के लिए पहले Accessibility में Amelia को चालू करो।",
-                englishText = "Turn on Amelia in Accessibility Settings first so I can draw the grid on every app!"
-            )
-        }
-
-        if (isHideGridCommand(lower, clean) || isHideOverlayCommand(lower, clean)) {
-            a11y?.hideOverlay()
-            return VoiceCommandOutcome(
+        // 3. Delete whole chat
+        if (Regex("\\b(delete|clear|erase)\\s+(the\\s+)?(whole|all|entire|full)\\s+chat\\b|\\bclear\\s+chat\\b|pura\\s+chat\\s+delete").containsMatchIn(lower)) {
+            return VoiceActionResult(
                 handled = true,
-                replyText = if (isHindi) "ग्रिड हटा दिया है।" else "Grid hidden."
+                ameliaReply = "Done, $userName — I cleared the whole chat.",
+                clearWholeChat = true
             )
         }
 
-        if (lower == "show amelia button" || lower == "show floating mic" || lower == "show mic button") {
-            if (a11y != null) {
-                a11y.showFloatingMic()
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "फ्लोटिंग माइक बटन चालू कर दिया है।" else "Floating Amelia mic is on — tap it from any app!"
-                )
+        // 4. Delete one letter / backspace
+        if (Regex("\\b(delete|remove|erase)\\s+(one|a|last)\\s+(letter|character)\\b|\\bbackspace\\b|ek\\s+akshar\\s+(hatao|delete)").containsMatchIn(lower)) {
+            val externalOk = AmeliaAccessibilityService.deleteOneLetter()
+            return if (externalOk) {
+                VoiceActionResult(handled = true, ameliaReply = "Deleted one letter.")
+            } else {
+                VoiceActionResult(handled = true, ameliaReply = "Deleted one letter.", deleteOneLetterInApp = true)
             }
-            return needsAccessibilityOutcome(
-                isHindi = isHindi,
-                hindiText = "फ्लोटिंग माइक के लिए Accessibility में Amelia चालू करो।",
-                englishText = "Turn on Amelia in Accessibility Settings to show the floating mic across apps."
-            )
         }
 
-        if (lower == "hide amelia button" || lower == "hide floating mic" || lower == "hide mic button") {
-            a11y?.hideFloatingMic()
-            return VoiceCommandOutcome(
+        // 5. Delete one word
+        if (Regex("\\b(delete|remove|erase)\\s+(one|a|last)\\s+word\\b|ek\\s+shabd\\s+(hatao|delete)").containsMatchIn(lower)) {
+            val externalOk = AmeliaAccessibilityService.deleteOneWord()
+            return if (externalOk) {
+                VoiceActionResult(handled = true, ameliaReply = "Deleted one word.")
+            } else {
+                VoiceActionResult(handled = true, ameliaReply = "Deleted one word.", deleteOneWordInApp = true)
+            }
+        }
+
+        // 6. Delete last message
+        if (Regex("\\b(delete|remove)\\s+(the\\s+)?(last\\s+|this\\s+|that\\s+)?message\\b|message\\s+delete").containsMatchIn(lower)) {
+            return VoiceActionResult(
                 handled = true,
-                replyText = if (isHindi) "फ्लोटिंग माइक हटा दिया है।" else "Floating mic hidden."
+                ameliaReply = "Deleted the last message.",
+                deleteLastMessage = true
             )
         }
 
-        // ---------------------------------------------------------------------
-        // 2. TAP BY NUMBER / SPOKEN NUMBER ("tap 7", "tap seven", "seven", "7", "grid 14", "सात")
-        // ---------------------------------------------------------------------
-        val explicitGridMatch = Regex("(?i)^(?:tap\\s+)?(?:grid|cell|box|square)\\s+(.+)$").find(lower)
-        if (explicitGridMatch != null) {
-            val num = SpokenNumberParser.parseNumber(explicitGridMatch.groupValues[1], allowHomophones = true, maxValue = 60)
-            if (num != null) {
-                return handleNumberTap(a11y, num, preferGrid = true, isHindi = isHindi)
-            }
+        // 7. Send message to someone ("send message to Rahul saying hello")
+        parseSendMessageCommand(text)?.let { (recipient, body) ->
+            return sendMessageToContact(recipient, body, userName)
         }
 
-        val explicitTapNumMatch = Regex("(?i)^(?:tap|press|click|select|touch|hit|number|open number)\\s+(.+)$").find(lower)
-            ?: Regex("^(.+?)\\s*(?:दबाओ|खोलो|टैप करो)$").find(clean)
-        if (explicitTapNumMatch != null) {
-            val token = explicitTapNumMatch.groupValues[1].trim()
-            val num = SpokenNumberParser.parseNumber(token, allowHomophones = true, maxValue = 60)
-            if (num != null) {
-                return handleNumberTap(
-                    a11y = a11y,
-                    number = num,
-                    preferGrid = (activeOverlay == OverlayMode.GRID),
-                    isHindi = isHindi
-                )
-            }
+        // 8. Type and/or send AI prompt into current app
+        parseTypeAndSendCommand(text)?.let { (content, shouldSend) ->
+            return typeAndOptionallySend(content, shouldSend)
         }
 
-        // Bare spoken number ("7", "seven", "twelve", "twenty four", "सात")
-        val allowBareHomophones = (activeOverlay != OverlayMode.NONE)
-        val bareNumber = SpokenNumberParser.parseNumber(clean, allowHomophones = allowBareHomophones, maxValue = 60)
-        if (bareNumber != null && (activeOverlay != OverlayMode.NONE || a11y != null)) {
-            return handleNumberTap(
-                a11y = a11y,
-                number = bareNumber,
-                preferGrid = (activeOverlay == OverlayMode.GRID),
-                isHindi = isHindi
-            )
-        }
-
-        // ---------------------------------------------------------------------
-        // 3. CROSS-APP SCROLLING & SYSTEM NAVIGATION
-        // ---------------------------------------------------------------------
-        when {
-            lower == "double down" || lower == "scroll double down" || lower == "दो बार नीचे" -> {
-                a11y?.performScroll(ScrollDirection.DOWN, count = 2)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "दो बार नीचे स्क्रॉल कर दिया।" else "Scrolled double down.",
-                    navAction = if (a11y == null) ScreenNavAction.DoubleScrollDown else null
-                )
-            }
-            lower == "double up" || lower == "double" || lower == "scroll double up" || lower == "दो बार ऊपर" -> {
-                a11y?.performScroll(ScrollDirection.UP, count = 2)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "दो बार ऊपर स्क्रॉल कर दिया।" else "Scrolled up twice.",
-                    navAction = if (a11y == null) ScreenNavAction.DoubleScrollUp else null
-                )
-            }
-            lower == "down" || lower == "scroll down" || lower == "नीचे" || lower == "niche" -> {
-                a11y?.performScroll(ScrollDirection.DOWN, count = 1)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "नीचे स्क्रॉल किया।" else "Scrolling down.",
-                    navAction = if (a11y == null) ScreenNavAction.ScrollDown else null
-                )
-            }
-            lower == "up" || lower == "scroll up" || lower == "ऊपर" || lower == "upar" -> {
-                a11y?.performScroll(ScrollDirection.UP, count = 1)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "ऊपर स्क्रॉल किया।" else "Scrolling up.",
-                    navAction = if (a11y == null) ScreenNavAction.ScrollUp else null
-                )
-            }
-            lower == "right" || lower == "swipe right" || lower == "next" || lower == "दाएँ" -> {
-                a11y?.performScroll(ScrollDirection.RIGHT, count = 1)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "दाएँ जा रही हूँ।" else "Swiping right.",
-                    navAction = if (a11y == null) ScreenNavAction.MoveRight else null
-                )
-            }
-            lower == "wrong" || lower == "left" || lower == "swipe left" || lower == "बाएँ" -> {
-                a11y?.performScroll(ScrollDirection.LEFT, count = 1)
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "बाएँ जा रही हूँ।" else "Swiping left.",
-                    navAction = if (a11y == null) ScreenNavAction.MoveLeft else null
-                )
-            }
-            lower == "go back" || lower == "back" || lower == "वापस जाओ" || lower == "piche jao" -> {
-                val systemBacked = a11y?.performSystemBack() == true
-                return VoiceCommandOutcome(
-                    handled = true,
-                    replyText = if (isHindi) "वापस जा रही हूँ।" else "Going back.",
-                    navAction = if (!systemBacked) ScreenNavAction.GoBack else null
-                )
-            }
-            lower == "go home" || lower == "home screen" || lower == "go to home screen" || lower == "होम स्क्रीन" -> {
-                if (a11y != null) {
-                    a11y.performSystemHome()
-                    a11y.showFloatingMic()
-                    return VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "होम स्क्रीन पर जा रही हूँ।" else "Going to your home screen."
-                    )
-                }
-            }
-            lower == "recent apps" || lower == "show recent apps" || lower == "recents" -> {
-                if (a11y != null) {
-                    a11y.performRecents()
-                    return VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "रीसेंट ऐप्स खोल दिए।" else "Opening recent apps."
-                    )
-                }
-            }
-            lower == "open notifications" || lower == "show notifications" || lower == "notifications" -> {
-                if (a11y != null) {
-                    a11y.openNotifications()
-                    return VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "नोटिफिकेशन खोल दिए।" else "Opening notifications."
-                    )
-                }
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // 4. TYPE TEXT INTO ANY APP'S INPUT FIELD ("type hello", "write good morning")
-        // ---------------------------------------------------------------------
-        val typeMatch = Regex("(?i)^(?:type|write|enter|input)\\s+(.+)$").find(clean)
-        if (typeMatch != null) {
-            val toType = typeMatch.groupValues[1].trim()
-            if (toType.isNotBlank()) {
-                if (a11y != null) {
-                    val typed = a11y.typeTextIntoFocusedField(toType)
-                    val msg = if (typed) {
-                        if (isHindi) "\"$toType\" टाइप कर दिया।" else "Typed \"$toType\"."
-                    } else {
-                        if (isHindi) "इस स्क्रीन पर कोई टाइप करने वाला बॉक्स नहीं मिला। पहले उस पर टैप करो।" else "I couldn't find a text box on this screen — tap an input box first."
-                    }
-                    return VoiceCommandOutcome(handled = true, replyText = msg)
-                }
-                return needsAccessibilityOutcome(
-                    isHindi = isHindi,
-                    hindiText = "किसी भी ऐप में टाइप करने के लिए पहले Accessibility में Amelia को चालू करो।",
-                    englishText = "Turn on Amelia in Accessibility Settings first so I can type in any app!"
-                )
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // 5. TAP ANY ON-SCREEN TEXT OR BUTTON BY VOICE ("tap Search", "click Subscribe")
-        // ---------------------------------------------------------------------
-        val tapTextMatch = Regex("(?i)^(?:tap|click|press|touch|select)\\s+(.+)$").find(clean)
-        if (tapTextMatch != null) {
-            val targetText = tapTextMatch.groupValues[1].trim()
-            if (targetText.isNotBlank() && SpokenNumberParser.parseNumber(targetText, allowHomophones = true) == null) {
-                if (a11y != null) {
-                    val matched = a11y.tapByText(targetText)
-                    val reply = if (matched != null) {
-                        if (isHindi) "\"$matched\" पर टैप कर दिया।" else "Tapped \"$matched\"."
-                    } else {
-                        if (isHindi) "स्क्रीन पर \"$targetText\" नहीं मिला। \"show numbers\" बोलकर नंबर से टैप करो।" else "I couldn't find \"$targetText\" on screen. Say \"show numbers\" to tap by number!"
-                    }
-                    return VoiceCommandOutcome(handled = true, replyText = reply)
-                } else {
-                    return needsAccessibilityOutcome(
-                        isHindi = isHindi,
-                        hindiText = "किसी भी ऐप में बटन टैप करने के लिए पहले Accessibility में Amelia को चालू करो।",
-                        englishText = "Turn on Amelia in Accessibility Settings first so I can tap \"$targetText\" in any app!"
-                    )
-                }
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // 6. WHAT'S ON MY SCREEN?
-        // ---------------------------------------------------------------------
-        if (lower.contains("what's on my screen") || lower.contains("whats on my screen") ||
-            lower.contains("what is on my screen") || lower.contains("read my screen") ||
-            lower.contains("see my screen") || lower.contains("read screen") ||
-            lower.contains("screen pe kya") || lower.contains("स्क्रीन पर क्या")
+        // 9. Screen awareness ("What's on my screen?")
+        if (lower.contains("what's on my screen") ||
+            lower.contains("whats on my screen") ||
+            lower.contains("what is on my screen") ||
+            lower.contains("read my screen") ||
+            lower.contains("screen par kya hai") ||
+            lower.contains("screen pe kya hai")
         ) {
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = "",
-                navAction = ScreenNavAction.DescribeScreen
-            )
-        }
-
-        // ---------------------------------------------------------------------
-        // 7. OPEN VIDEO CALL / CODE VIEWER / ACCESSIBILITY SETUP
-        // ---------------------------------------------------------------------
-        if (lower.contains("video call") || lower.contains("वीडियो कॉल")) {
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "वीडियो कॉल शुरू कर रही हूँ $userName!" else "Starting our video call, $userName!",
-                navAction = ScreenNavAction.OpenVideoCall
-            )
-        }
-        if (lower.contains("view code") || lower.contains("open code viewer")) {
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "कोड व्यूअर खोल रही हूँ।" else "Opening the code viewer.",
-                navAction = ScreenNavAction.OpenCodeViewer
-            )
-        }
-        if (lower.contains("accessibility setup") || lower.contains("turn on screen control")) {
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "स्क्रीन कंट्रोल सेटअप खोल रही हूँ।" else "Opening screen control setup.",
-                navAction = ScreenNavAction.OpenAccessibilitySetup
-            )
-        }
-
-        // ---------------------------------------------------------------------
-        // 8. YOUTUBE, SEARCH & PLAY MUSIC
-        // ---------------------------------------------------------------------
-        if (lower.contains("trending") && (lower.contains("song") || lower.contains("music") || lower.contains("youtube") || lower.contains("gaane"))) {
-            openUrl(context, "https://www.youtube.com/results?search_query=trending+songs+2026")
-            a11y?.showFloatingMic()
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "YouTube पर ट्रेंडिंग गाने खोल रही हूँ, एन्जॉय करो $userName!" else "Opening trending songs on YouTube for you, $userName!"
-            )
-        }
-        if (lower == "open youtube" || lower == "youtube" || lower.contains("यूट्यूब खोलो")) {
-            val launched = launchPackageOrUrl(
-                context = context,
-                packageName = "com.google.android.youtube",
-                fallbackUrl = "https://www.youtube.com/feed/trending?bp=4gINGgt5dG1hX2NoYXJ0cw%3D%3D"
-            )
-            a11y?.showFloatingMic()
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (launched) {
-                    if (isHindi) "YouTube खोल दिया $userName!" else "Opened YouTube for you, $userName!"
-                } else {
-                    "Opening YouTube in your browser."
-                }
-            )
-        }
-
-        val searchMatch = Regex("(?i)^search\\s+(?:for\\s+)?(.+)$").find(clean)
-        if (searchMatch != null) {
-            val query = searchMatch.groupValues[1].trim()
-            if (query.isNotBlank()) {
-                // If an editable search box is already on screen in another app, type directly into it!
-                if (a11y != null && a11y.typeTextIntoFocusedField(query)) {
-                    return VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "\"$query\" सर्च बॉक्स में लिख दिया।" else "Typed \"$query\" in the search box."
-                    )
-                }
-                // Otherwise search on YouTube if user is in YouTube, or Google search
-                val currentPkg = a11y?.captureCurrentScreen()?.packageName.orEmpty()
-                val encoded = Uri.encode(query)
-                val url = if (currentPkg.contains("youtube")) {
-                    "https://www.youtube.com/results?search_query=$encoded"
-                } else {
-                    "https://www.google.com/search?q=$encoded"
-                }
-                openUrl(context, url)
-                a11y?.showFloatingMic()
-                return VoiceCommandOutcome(
+            val snapshot = AmeliaAccessibilityService.captureCurrentScreen()
+            return if (snapshot != null) {
+                VoiceActionResult(
                     handled = true,
-                    replyText = if (isHindi) "\"$query\" सर्च कर रही हूँ।" else "Searching for \"$query\"."
+                    shouldAskAiWithScreenContext = true,
+                    screenContextSummary = snapshot.summarizeForAi()
                 )
-            }
-        }
-
-        if (lower.startsWith("play ") || lower.contains("play music") || lower.contains("गाना चलाओ") || lower.contains("gaana chalao")) {
-            val query = clean
-                .replace(Regex("(?i)^(please\\s+)?play\\s+"), "")
-                .replace(Regex("(?i)(on youtube|music|songs?)"), "")
-                .trim()
-                .ifBlank { "trending songs" }
-            val encoded = Uri.encode(query)
-            openUrl(context, "https://www.youtube.com/results?search_query=$encoded")
-            a11y?.showFloatingMic()
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "\"$query\" चला रही हूँ $userName!" else "Playing $query for you, $userName!"
-            )
-        }
-
-        // ---------------------------------------------------------------------
-        // 9. PHONE CALLS
-        // ---------------------------------------------------------------------
-        if (lower.startsWith("call ") || lower.startsWith("dial ") || lower.contains("phone karo") || lower.contains("कॉल करो")) {
-            val digits = clean.filter { it.isDigit() || it == '+' }
-            if (digits.length >= 3) {
-                val hasCallPerm = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.CALL_PHONE
-                ) == PackageManager.PERMISSION_GRANTED
-                return if (hasCallPerm) {
-                    placeDirectCall(context, digits)
-                    VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "$digits पर कॉल लगा रही हूँ।" else "Calling $digits now."
-                    )
-                } else {
-                    VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "$digits पर कॉल करने के लिए फोन permission चाहिए — या डायलर खोल रही हूँ।" else "Grant phone call permission to dial $digits directly, or tap to call in your dialer.",
-                        needsCallPermissionForNumber = digits
-                    )
-                }
             } else {
-                openDialer(context, "")
-                return VoiceCommandOutcome(
+                VoiceActionResult(
                     handled = true,
-                    replyText = if (isHindi) "डायलर खोल दिया है, किस नंबर पर कॉल करना है?" else "I opened your phone dialer — tell me the number whenever you're ready."
+                    ameliaReply = "Turn on Amelia's Accessibility access in Permissions Setup so I can see what's on your screen, $userName.",
+                    requiresAccessibilitySetup = true
                 )
             }
         }
 
-        // ---------------------------------------------------------------------
-        // 10. OPEN ANY APP BY NAME ("open whatsapp", "open instagram", "open settings", etc.)
-        // ---------------------------------------------------------------------
-        if (lower.startsWith("open ") || lower.endsWith(" kholo") || lower.endsWith(" खोलो")) {
-            val appTarget = lower
-                .removePrefix("open ")
-                .removeSuffix(" kholo")
-                .removeSuffix(" खोलो")
+        // 10. Search YouTube & play exact video
+        parseYouTubePlayQuery(text)?.let { query ->
+            return searchAndPlayYouTubeVideo(query, userName)
+        }
+
+        // 11. Play music
+        if (lower.startsWith("play music") || lower.contains("play a song") || lower.contains("gaana chalao") || lower.contains("music chalao")) {
+            val song = lower
+                .removePrefix("play music")
+                .removePrefix("play a song")
+                .replace("gaana chalao", "")
+                .replace("music chalao", "")
                 .trim()
-            if (appTarget.isNotBlank() && appTarget != "memory" && appTarget != "settings in amelia") {
-                val opened = openAppByName(context, appTarget)
-                if (opened) {
-                    a11y?.showFloatingMic()
-                    return VoiceCommandOutcome(
-                        handled = true,
-                        replyText = if (isHindi) "$appTarget खोल दिया $userName!" else "Opening $appTarget for you, $userName!"
-                    )
-                }
+            return if (song.isNotBlank()) {
+                searchAndPlayYouTubeVideo(song, userName)
+            } else {
+                launchMusicPlayer(userName)
             }
         }
 
-        return VoiceCommandOutcome(handled = false)
+        // 12. Phone call by contact name or number
+        parseCallCommand(text)?.let { target ->
+            return placeCallToTarget(target, userName)
+        }
+
+        // 13. System navigation (Back, Home, Recents, Scroll)
+        if (lower in listOf("go back", "back", "wapas jao", "peeche jao")) {
+            val ok = AmeliaAccessibilityService.performBack()
+            return if (ok) {
+                VoiceActionResult(handled = true, ameliaReply = "Going back.")
+            } else {
+                VoiceActionResult(
+                    handled = true,
+                    ameliaReply = "Enable Accessibility access in Permissions Setup so I can go back across apps.",
+                    requiresAccessibilitySetup = true
+                )
+            }
+        }
+        if (lower in listOf("go home", "home screen", "home pe jao")) {
+            val ok = AmeliaAccessibilityService.performHome()
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Back to home screen.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access to control system navigation.", requiresAccessibilitySetup = true)
+        }
+        if (lower.contains("recent apps") || lower == "recents") {
+            val ok = AmeliaAccessibilityService.performRecents()
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Showing recent apps.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access to open recent apps.", requiresAccessibilitySetup = true)
+        }
+        if (lower.contains("scroll down") || lower.contains("neeche scroll") || lower.contains("niche karo")) {
+            val ok = AmeliaAccessibilityService.scroll(ScrollDirection.DOWN)
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Scrolled down.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access so I can scroll for you.", requiresAccessibilitySetup = true)
+        }
+        if (lower.contains("scroll up") || lower.contains("upar scroll") || lower.contains("upar karo")) {
+            val ok = AmeliaAccessibilityService.scroll(ScrollDirection.UP)
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Scrolled up.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access so I can scroll for you.", requiresAccessibilitySetup = true)
+        }
+        if (lower.contains("scroll left") || lower.contains("swipe left")) {
+            val ok = AmeliaAccessibilityService.scroll(ScrollDirection.LEFT)
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Swiped left.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access to swipe.", requiresAccessibilitySetup = true)
+        }
+        if (lower.contains("scroll right") || lower.contains("swipe right")) {
+            val ok = AmeliaAccessibilityService.scroll(ScrollDirection.RIGHT)
+            return if (ok) VoiceActionResult(handled = true, ameliaReply = "Swiped right.")
+            else VoiceActionResult(handled = true, ameliaReply = "Enable Accessibility access to swipe.", requiresAccessibilitySetup = true)
+        }
+
+        // 14. Tap / touch anything on screen by voice
+        parseTapTarget(text)?.let { target ->
+            val ok = AmeliaAccessibilityService.tapByText(target)
+            return if (ok) {
+                VoiceActionResult(handled = true, ameliaReply = "Tapped $target.")
+            } else if (!AmeliaAccessibilityService.isEnabledInSettings(context)) {
+                VoiceActionResult(
+                    handled = true,
+                    ameliaReply = "Turn on Accessibility access in Permissions Setup so I can tap \"$target\" for you.",
+                    requiresAccessibilitySetup = true
+                )
+            } else {
+                VoiceActionResult(handled = true, ameliaReply = "I couldn't see \"$target\" on the screen right now.")
+            }
+        }
+
+        // 15. Open in-app sections or any Android app (including coding apps!)
+        parseOpenTarget(text)?.let { target ->
+            return openTargetAppOrScreen(target, userName)
+        }
+
+        return VoiceActionResult(handled = false)
     }
 
-    private fun handleNumberTap(
-        a11y: AmeliaAccessibilityService?,
-        number: Int,
-        preferGrid: Boolean,
-        isHindi: Boolean
-    ): VoiceCommandOutcome {
-        if (a11y == null) {
-            return VoiceCommandOutcome(
-                handled = true,
-                replyText = if (isHindi) "नंबर $number पर टैप कर दिया।" else "Tapped number $number.",
-                navAction = ScreenNavAction.TapNumber(number)
-            )
-        }
-
-        if (preferGrid) {
-            val tappedGrid = a11y.tapGridCell(number)
-            val msg = if (tappedGrid) {
-                if (isHindi) "ग्रिड नंबर $number पर टैप कर दिया।" else "Tapped grid $number."
-            } else {
-                if (isHindi) "ग्रिड नंबर $number नहीं मिला।" else "Grid number $number is out of range."
+    private suspend fun executeChainedSteps(steps: List<String>, userName: String): VoiceActionResult {
+        val replies = mutableListOf<String>()
+        var anyHandled = false
+        for ((idx, step) in steps.withIndex()) {
+            val res = handleVoiceCommand(step, userName)
+            if (res.handled) {
+                anyHandled = true
+                if (res.ameliaReply.isNotBlank()) replies.add(res.ameliaReply)
+                if (idx < steps.lastIndex) delay(1200L)
             }
-            return VoiceCommandOutcome(handled = true, replyText = msg)
         }
-
-        val tappedLabel = a11y.tapByNumber(number)
-        val msg = if (tappedLabel != null) {
-            if (isHindi) "नंबर $number, $tappedLabel पर टैप कर दिया।" else "Tapped $number: $tappedLabel."
+        return if (anyHandled) {
+            VoiceActionResult(handled = true, ameliaReply = replies.joinToString(" "))
         } else {
-            if (isHindi) "नंबर $number स्क्रीन पर नहीं मिला। \"show numbers\" बोलकर नंबर देखो।" else "I couldn't find number $number on this screen. Say \"show numbers\" to see all badges."
+            VoiceActionResult(handled = false)
         }
-        return VoiceCommandOutcome(handled = true, replyText = msg)
     }
 
-    private fun needsAccessibilityOutcome(
-        isHindi: Boolean,
-        hindiText: String,
-        englishText: String
-    ): VoiceCommandOutcome = VoiceCommandOutcome(
-        handled = true,
-        replyText = if (isHindi) hindiText else englishText,
-        navAction = ScreenNavAction.OpenAccessibilitySetup
-    )
-
-    private fun isShowNumbersCommand(lower: String, raw: String): Boolean {
-        return lower == "show numbers" ||
-            lower == "show number" ||
-            lower == "numbers" ||
-            lower == "number mode" ||
-            lower == "display numbers" ||
-            lower == "show labels" ||
-            lower == "turn on numbers" ||
-            lower == "numbers on" ||
-            lower == "number dikhao" ||
-            raw.contains("नंबर दिखाओ") ||
-            raw.contains("नंबर चालू")
-    }
-
-    private fun isHideNumbersCommand(lower: String, raw: String): Boolean {
-        return lower == "hide numbers" ||
-            lower == "hide number" ||
-            lower == "clear numbers" ||
-            lower == "remove numbers" ||
-            lower == "close numbers" ||
-            lower == "numbers off" ||
-            lower == "turn off numbers" ||
-            lower == "number hatao" ||
-            raw.contains("नंबर हटाओ") ||
-            raw.contains("नंबर बंद")
-    }
-
-    private fun isShowGridCommand(lower: String, raw: String): Boolean {
-        return lower == "show grid" ||
-            lower == "grid" ||
-            lower == "grid mode" ||
-            lower == "show number grid" ||
-            lower == "display grid" ||
-            lower == "turn on grid" ||
-            lower == "grid on" ||
-            lower == "grid dikhao" ||
-            raw.contains("ग्रिड दिखाओ") ||
-            raw.contains("ग्रिड चालू")
-    }
-
-    private fun isHideGridCommand(lower: String, raw: String): Boolean {
-        return lower == "hide grid" ||
-            lower == "clear grid" ||
-            lower == "remove grid" ||
-            lower == "close grid" ||
-            lower == "grid off" ||
-            lower == "turn off grid" ||
-            lower == "grid hatao" ||
-            raw.contains("ग्रिड हटाओ") ||
-            raw.contains("ग्रिड बंद")
-    }
-
-    private fun isHideOverlayCommand(lower: String, raw: String): Boolean {
-        return lower == "hide overlay" ||
-            lower == "clear overlay" ||
-            lower == "hide all overlays" ||
-            raw.contains("ओवरले हटाओ")
-    }
-
-    /**
-     * Splits compound voice instructions like "Open YouTube and show numbers" or
-     * "Open WhatsApp then tap Search" ONLY when every segment is a recognizable phone action.
-     * Never splits regular conversation like "Tell me about cats and dogs".
-     */
-    private fun splitCompoundCommandsIfActionable(utterance: String): List<String> {
-        val parts = utterance.split(Regex("(?i)\\s+(?:and\\s+then|then|and|aur|फिर|और)\\s+"))
+    private fun splitChainedCommand(text: String): List<String> {
+        val parts = text.split(Regex("\\s+(?:and then|then|aur phir|aur fir|and)\\s+", RegexOption.IGNORE_CASE))
             .map { it.trim() }
             .filter { it.isNotBlank() }
-        if (parts.size < 2 || parts.size > 4) return emptyList()
-
-        // Avoid splitting "open youtube and play trending songs" unnecessarily? Actually chaining
-        // "open youtube" + "play trending songs" or handling "play trending songs" directly both work,
-        // so keep "open youtube and play trending songs" smooth by only splitting when every segment looks like a command.
-        val allLookLikeCommands = parts.all { looksLikeVoiceAction(it) }
-        return if (allLookLikeCommands) parts else emptyList()
+        if (parts.size <= 1) return listOf(text)
+        // Only treat as chained if the second part starts with a clear action verb
+        val actionLead = Regex("^(open|tap|click|touch|press|scroll|type|send|play|search|go|delete|call|kholo|dabao|chalao)", RegexOption.IGNORE_CASE)
+        return if (parts.drop(1).all { actionLead.containsMatchIn(it) }) parts else listOf(text)
     }
 
-    private fun looksLikeVoiceAction(segment: String): Boolean {
-        val lower = segment.lowercase().replace(Regex("[.,!?]+$"), "").trim()
-        if (lower.isBlank()) return false
-        return isShowNumbersCommand(lower, segment) ||
-            isHideNumbersCommand(lower, segment) ||
-            isShowGridCommand(lower, segment) ||
-            isHideGridCommand(lower, segment) ||
-            isHideOverlayCommand(lower, segment) ||
-            lower.startsWith("open ") ||
-            lower.startsWith("tap ") ||
-            lower.startsWith("click ") ||
-            lower.startsWith("press ") ||
-            lower.startsWith("touch ") ||
-            lower.startsWith("select ") ||
-            lower.startsWith("grid ") ||
-            lower.startsWith("cell ") ||
-            lower.startsWith("type ") ||
-            lower.startsWith("write ") ||
-            lower.startsWith("search ") ||
-            lower.startsWith("play ") ||
-            lower.startsWith("call ") ||
-            lower in setOf(
-                "down", "scroll down", "up", "scroll up", "double", "double up", "double down",
-                "right", "swipe right", "left", "wrong", "swipe left", "back", "go back",
-                "go home", "home screen", "recent apps", "notifications", "open notifications"
-            ) ||
-            lower.contains("what's on my screen") ||
-            lower.contains("whats on my screen") ||
-            lower.contains("read my screen") ||
-            SpokenNumberParser.parseNumber(lower, allowHomophones = false) != null
+    private fun extractImagePrompt(text: String): String? {
+        val patterns = listOf(
+            Regex("^(?:make|generate|create|draw)\\s+(?:me\\s+)?(?:a\\s+|an\\s+)?(?:picture|image|photo|drawing|illustration)\\s+(?:of\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:draw|paint)\\s+(?:me\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:ki|ka)\\s+(?:photo|picture|tasveer)\\s+banao$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val prompt = m.groupValues[1].trim()
+                if (prompt.length >= 2) return prompt
+            }
+        }
+        return null
     }
 
-    fun placeDirectCall(context: Context, phoneNumber: String) {
-        try {
-            val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$phoneNumber")).apply {
+    private fun parseSendMessageCommand(text: String): Pair<String, String>? {
+        val patterns = listOf(
+            Regex("^(?:send\\s+(?:a\\s+)?)?(?:message|text|sms|whatsapp)\\s+to\\s+(.+?)\\s+(?:saying|that|:)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(?:message|text|whatsapp)\\s+([a-zA-Z0-9_ ]{2,28})\\s+saying\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+ko\\s+message\\s+bhejo\\s+(.+)$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val recipient = m.groupValues[1].trim()
+                val body = m.groupValues[2].trim()
+                if (recipient.isNotBlank() && body.isNotBlank()) return recipient to body
+            }
+        }
+        return null
+    }
+
+    private suspend fun sendMessageToContact(recipient: String, body: String, userName: String): VoiceActionResult {
+        val phone = lookupContactPhone(recipient) ?: recipient.filter { it.isDigit() || it == '+' }
+        return if (phone.length >= 6) {
+            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(phone)}")).apply {
+                putExtra("sms_body", body)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-        } catch (_: SecurityException) {
-            openDialer(context, phoneNumber)
-        } catch (_: Exception) {
-            openDialer(context, phoneNumber)
+            try {
+                context.startActivity(smsIntent)
+                if (AmeliaAccessibilityService.isEnabledInSettings(context)) {
+                    delay(1200L)
+                    AmeliaAccessibilityService.tapSend()
+                }
+                VoiceActionResult(handled = true, ameliaReply = "Opening your message to $recipient: \"$body\".")
+            } catch (_: Exception) {
+                VoiceActionResult(handled = true, ameliaReply = "I couldn't open the messaging app right now, $userName.")
+            }
+        } else {
+            VoiceActionResult(
+                handled = true,
+                ameliaReply = "I couldn't find $recipient's number. Make sure Contacts permission is granted in Permissions Setup."
+            )
         }
     }
 
-    fun openDialer(context: Context, phoneNumber: String) {
-        try {
-            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun parseTypeAndSendCommand(text: String): Pair<String, Boolean>? {
+        val typeAndSend = Regex("^(?:type\\s+and\\s+send|send\\s+prompt|write\\s+and\\s+send)\\s+(.+)$", RegexOption.IGNORE_CASE)
+            .find(text.trim())
+        if (typeAndSend != null) return typeAndSend.groupValues[1].trim() to true
+
+        val typeOnly = Regex("^(?:type|write|likho)\\s+(.+)$", RegexOption.IGNORE_CASE).find(text.trim())
+        if (typeOnly != null) return typeOnly.groupValues[1].trim() to false
+
+        return null
+    }
+
+    private suspend fun typeAndOptionallySend(content: String, shouldSend: Boolean): VoiceActionResult {
+        if (!AmeliaAccessibilityService.isEnabledInSettings(context)) {
+            return VoiceActionResult(
+                handled = true,
+                ameliaReply = "Enable Accessibility access in Permissions Setup so I can type into apps for you.",
+                requiresAccessibilitySetup = true
+            )
+        }
+        val typed = AmeliaAccessibilityService.typeText(content, append = false)
+        if (!typed) {
+            return VoiceActionResult(handled = true, ameliaReply = "I didn't find an active text box on the screen to type into.")
+        }
+        if (shouldSend) {
+            delay(350L)
+            AmeliaAccessibilityService.tapSend()
+            return VoiceActionResult(handled = true, ameliaReply = "Typed and sent your prompt.")
+        }
+        return VoiceActionResult(handled = true, ameliaReply = "Typed \"$content\".")
+    }
+
+    private fun parseYouTubePlayQuery(text: String): String? {
+        val patterns = listOf(
+            Regex("^(?:search\\s+)?youtube\\s+(?:for|and\\s+play|par|pe)?\\s*(.+?)(?:\\s+and\\s+play|\\s+chalao)?$", RegexOption.IGNORE_CASE),
+            Regex("^play\\s+(.+?)\\s+on\\s+youtube$", RegexOption.IGNORE_CASE),
+            Regex("^open\\s+youtube\\s+(?:and\\s+)?(?:search|play)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val q = m.groupValues[1].trim()
+                if (q.isNotBlank() && q.lowercase() != "youtube") return q
             }
-            context.startActivity(intent)
+        }
+        return null
+    }
+
+    private suspend fun searchAndPlayYouTubeVideo(query: String, userName: String): VoiceActionResult {
+        val encoded = Uri.encode(query)
+        val ytAppIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra("query", query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webFallback = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.youtube.com/results?search_query=$encoded")
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+
+        val launched = try {
+            if (ytAppIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(ytAppIntent)
+            } else {
+                context.startActivity(webFallback)
+            }
+            true
         } catch (_: Exception) {
+            false
+        }
+
+        if (!launched) {
+            return VoiceActionResult(handled = true, ameliaReply = "Couldn't open YouTube right now, $userName.")
+        }
+
+        if (AmeliaAccessibilityService.isEnabledInSettings(context)) {
+            delay(1800L)
+            val tapped = AmeliaAccessibilityService.tapFirstYouTubeVideo(query)
+            return if (tapped) {
+                VoiceActionResult(handled = true, ameliaReply = "Playing \"$query\" on YouTube for you, $userName!")
+            } else {
+                VoiceActionResult(handled = true, ameliaReply = "Opened YouTube results for \"$query\".")
+            }
+        }
+
+        return VoiceActionResult(handled = true, ameliaReply = "Searching YouTube for \"$query\", $userName.")
+    }
+
+    private fun parseCallCommand(text: String): String? {
+        val patterns = listOf(
+            Regex("^(?:please\\s+)?(?:call|phone|dial)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+ko\\s+(?:call|phone)\\s+karo$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val target = m.groupValues[1].trim()
+                if (target.isNotBlank() && !target.equals("video", ignoreCase = true) && !target.equals("amelia", ignoreCase = true)) {
+                    return target
+                }
+            }
+        }
+        return null
+    }
+
+    private fun placeCallToTarget(target: String, userName: String): VoiceActionResult {
+        val digitsOnly = target.filter { it.isDigit() || it == '+' }
+        val resolvedNumber = if (digitsOnly.length >= 6) digitsOnly else lookupContactPhone(target)
+
+        if (resolvedNumber.isNullOrBlank()) {
+            return VoiceActionResult(
+                handled = true,
+                ameliaReply = "I couldn't find $target in your contacts, $userName. Check Contacts permission in Permissions Setup."
+            )
+        }
+
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:${Uri.encode(resolvedNumber)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            VoiceActionResult(handled = true, ameliaReply = "Calling $target now, $userName.")
+        } catch (_: Exception) {
+            VoiceActionResult(handled = true, ameliaReply = "Couldn't start the call to $target.")
         }
     }
 
-    private fun openAppByName(context: Context, target: String): Boolean {
+    private fun lookupContactPhone(queryName: String): String? {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) return null
+
+        val targetLower = queryName.trim().lowercase()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        return try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                var partialMatch: String? = null
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameIdx)?.trim().orEmpty().lowercase()
+                    val num = cursor.getString(numIdx)?.trim().orEmpty()
+                    if (num.isBlank()) continue
+                    if (name == targetLower) return num
+                    if (partialMatch == null && (name.contains(targetLower) || targetLower.contains(name))) {
+                        partialMatch = num
+                    }
+                }
+                partialMatch
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseTapTarget(text: String): String? {
+        val patterns = listOf(
+            Regex("^(?:please\\s+)?(?:tap|click|press|touch|select)\\s+(?:on\\s+)?(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:dabao|pe\\s+click\\s+karo|par\\s+tap\\s+karo)$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val t = m.groupValues[1].trim()
+                if (t.isNotBlank()) return t
+            }
+        }
+        return null
+    }
+
+    private fun parseOpenTarget(text: String): String? {
+        val patterns = listOf(
+            Regex("^(?:please\\s+)?(?:open|launch|start)\\s+(.+)$", RegexOption.IGNORE_CASE),
+            Regex("^(.+?)\\s+(?:kholo|open\\s+karo)$", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            val m = p.find(text.trim())
+            if (m != null) {
+                val target = m.groupValues[1].trim()
+                if (target.isNotBlank()) return target
+            }
+        }
+        return null
+    }
+
+    private fun openTargetAppOrScreen(rawTarget: String, userName: String): VoiceActionResult {
+        val lower = rawTarget.lowercase().trim()
+
+        // In-app Amelia destinations
+        when {
+            lower == "chat" || lower == "amelia chat" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Chat.", navigateToRoute = "chat")
+            lower == "memory" || lower == "memories" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Memory.", navigateToRoute = "memory")
+            lower == "voice" || lower == "voice mode" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Voice.", navigateToRoute = "voice")
+            lower == "video" || lower == "video call" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Starting Video Call.", navigateToRoute = "video_call")
+            lower == "code viewer" || lower == "html preview" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Code Viewer.", navigateToRoute = "code_viewer")
+            lower == "permissions" || lower == "assistant setup" ->
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Permissions Setup.", navigateToRoute = "permissions_setup")
+            lower == "phone settings" || lower == "android settings" -> {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return VoiceActionResult(handled = true, ameliaReply = "Opening Phone Settings.")
+            }
+        }
+
+        // Known apps + coding apps map
         val knownPackages = mapOf(
-            "youtube" to ("com.google.android.youtube" to "https://www.youtube.com"),
-            "youtube music" to ("com.google.android.apps.youtube.music" to "https://music.youtube.com"),
-            "spotify" to ("com.spotify.music" to "https://open.spotify.com"),
-            "whatsapp" to ("com.whatsapp" to "https://web.whatsapp.com"),
-            "instagram" to ("com.instagram.android" to "https://www.instagram.com"),
-            "chrome" to ("com.android.chrome" to "https://www.google.com"),
-            "browser" to ("com.android.chrome" to "https://www.google.com"),
-            "maps" to ("com.google.android.apps.maps" to "https://maps.google.com"),
-            "google maps" to ("com.google.android.apps.maps" to "https://maps.google.com"),
-            "gmail" to ("com.google.android.gm" to "https://mail.google.com"),
-            "email" to ("com.google.android.gm" to "https://mail.google.com")
+            "youtube" to listOf("com.google.android.youtube"),
+            "youtube music" to listOf("com.google.android.apps.youtube.music"),
+            "spotify" to listOf("com.spotify.music"),
+            "whatsapp" to listOf("com.whatsapp"),
+            "messages" to listOf("com.google.android.apps.messaging"),
+            "telegram" to listOf("org.telegram.messenger"),
+            "instagram" to listOf("com.instagram.android"),
+            "chrome" to listOf("com.android.chrome"),
+            "maps" to listOf("com.google.android.apps.maps"),
+            "gmail" to listOf("com.google.android.gm"),
+            "settings" to listOf("com.android.settings"),
+            // Coding apps
+            "acode" to listOf("com.foxdebug.acodefree", "com.foxdebug.acode"),
+            "termux" to listOf("com.termux"),
+            "hopweb" to listOf("com.venter.hopweb"),
+            "spck" to listOf("io.spck"),
+            "spck editor" to listOf("io.spck"),
+            "replit" to listOf("com.replit.app"),
+            "quickedit" to listOf("com.rhmsoft.edit", "com.rhmsoft.code"),
+            "code editor" to listOf("com.rhmsoft.code", "com.foxdebug.acodefree", "com.foxdebug.acode")
         )
 
-        if (target == "settings" || target == "phone settings") {
-            return try {
-                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        if (target == "camera") {
-            return try {
-                context.startActivity(
-                    Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        knownPackages[target]?.let { (pkg, fallbackUrl) ->
-            return launchPackageOrUrl(context, pkg, fallbackUrl)
-        }
-
-        return try {
-            val pm = context.packageManager
-            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val activities = pm.queryIntentActivities(mainIntent, 0)
-            val match = activities.firstOrNull { info ->
-                info.loadLabel(pm).toString().lowercase().contains(target)
-            }
-            if (match != null) {
-                val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+        knownPackages[lower]?.let { pkgs ->
+            for (pkg in pkgs) {
+                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launch)
-                    return true
+                    return VoiceActionResult(handled = true, ameliaReply = "Opening $rawTarget for you, $userName.")
                 }
             }
-            false
-        } catch (_: Exception) {
-            false
         }
-    }
 
-    private fun launchPackageOrUrl(context: Context, packageName: String, fallbackUrl: String): Boolean {
-        return try {
-            val launch = context.packageManager.getLaunchIntentForPackage(packageName)
+        // Dynamic search across ALL installed launcher apps
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val installed = context.packageManager.queryIntentActivities(mainIntent, 0)
+        val matched = installed.firstOrNull { ri ->
+            val label = ri.loadLabel(context.packageManager).toString().lowercase()
+            label == lower || label.contains(lower) || lower.contains(label)
+        }
+        if (matched != null) {
+            val pkg = matched.activityInfo.packageName
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(launch)
-                true
-            } else {
-                openUrl(context, fallbackUrl)
-                true
+                val appLabel = matched.loadLabel(context.packageManager).toString()
+                return VoiceActionResult(handled = true, ameliaReply = "Opening $appLabel for you, $userName.")
             }
-        } catch (_: Exception) {
-            openUrl(context, fallbackUrl)
-            false
         }
+
+        // If not an app, maybe it's an on-screen item to tap!
+        if (AmeliaAccessibilityService.tapByText(rawTarget)) {
+            return VoiceActionResult(handled = true, ameliaReply = "Opened $rawTarget on your screen.")
+        }
+
+        return VoiceActionResult(
+            handled = true,
+            ameliaReply = "I couldn't find \"$rawTarget\" installed on your phone, $userName."
+        )
     }
 
-    private fun openUrl(context: Context, url: String) {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun launchMusicPlayer(userName: String): VoiceActionResult {
+        val candidates = listOf("com.spotify.music", "com.google.android.apps.youtube.music", "com.google.android.youtube")
+        for (pkg in candidates) {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return VoiceActionResult(handled = true, ameliaReply = "Opening your music app, $userName.")
             }
-            context.startActivity(intent)
-        } catch (_: Exception) {
         }
+        return VoiceActionResult(handled = true, ameliaReply = "Tell me a song name and I'll play it on YouTube for you, $userName!")
     }
 }

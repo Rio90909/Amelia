@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.amelia.ai.assistant.AmeliaRecognitionService"
+    android:sessionService="com.amelia.ai.assistant.AmeliaVoiceInteractionSessionService"
+    android:settingsActivity="com.amelia.ai.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

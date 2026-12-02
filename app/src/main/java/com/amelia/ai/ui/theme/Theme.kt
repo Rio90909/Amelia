@@ -55,7 +55,7 @@ val LocalAmeliaColors = staticCompositionLocalOf {
 @Composable
 fun AmeliaTheme(
     darkTheme: Boolean = true,
-    accentTheme: AmeliaAccentTheme = AmeliaAccentTheme.ROSE_VIOLET,
+    accentTheme: AmeliaAccentTheme = AmeliaAccentTheme.AMELIA_PINK,
     content: @Composable () -> Unit
 ) {
     val extended = if (darkTheme) {
@@ -83,10 +83,10 @@ fun AmeliaTheme(
             cardBorder = AmeliaLightBorder,
             textPrimary = AmeliaLightTextPrimary,
             textSecondary = AmeliaLightTextSecondary,
-            accentPink = accentTheme.primaryPink,
-            accentPurple = accentTheme.secondaryPurple,
-            accentGlow = accentTheme.glowColor,
-            onlineGreen = AmeliaOnlineGreen
+            accentPink = accentTheme.lightPrimary,
+            accentPurple = accentTheme.lightSecondary,
+            accentGlow = accentTheme.primaryPink,
+            onlineGreen = Color(0xFF059669)
         )
     }
 
@@ -110,14 +110,14 @@ fun AmeliaTheme(
         )
     } else {
         lightColorScheme(
-            primary = accentTheme.primaryPink,
+            primary = accentTheme.lightPrimary,
             onPrimary = Color.White,
             primaryContainer = Color(0xFFFCE7F3),
-            onPrimaryContainer = Color(0xFF4A0E31),
-            secondary = accentTheme.secondaryPurple,
+            onPrimaryContainer = Color(0xFF3D0827),
+            secondary = accentTheme.lightSecondary,
             onSecondary = Color.White,
-            secondaryContainer = Color(0xFFF3E8FF),
-            onSecondaryContainer = Color(0xFF3B0764),
+            secondaryContainer = Color(0xFFEDE9FE),
+            onSecondaryContainer = Color(0xFF2E1065),
             background = AmeliaLightBgTop,
             onBackground = AmeliaLightTextPrimary,
             surface = AmeliaLightSurface,

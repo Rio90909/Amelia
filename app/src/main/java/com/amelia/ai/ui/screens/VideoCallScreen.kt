@@ -20,312 +20,261 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.PhoneInTalk
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
 import com.amelia.ai.ui.theme.AmeliaCallRed
-import com.amelia.ai.ui.theme.AmeliaDarkBgBottom
-import com.amelia.ai.ui.theme.AmeliaDarkBgTop
 import com.amelia.ai.ui.theme.LocalAmeliaColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun VideoCallScreen(
-    callDurationSeconds: Int,
-    isMuted: Boolean,
-    isSpeakerOn: Boolean,
+    userName: String,
     isListening: Boolean,
     isSpeaking: Boolean,
-    voiceAmplitude: Float,
+    hasAnyApiKey: Boolean,
     mouthOpenness: Float,
     partialTranscript: String,
-    lastAmeliaSpeech: String,
-    modelLabel: String,
-    onStartSession: () -> Unit,
-    onToggleMute: () -> Unit,
-    onToggleSpeaker: () -> Unit,
-    onTapTalk: () -> Unit,
-    onDisposeSession: () -> Unit = {},
+    lastAmeliaReply: String,
+    onStartCallSession: () -> Unit,
+    onTapMic: () -> Unit,
+    onStopVoice: () -> Unit,
+    onOpenApiKeys: () -> Unit,
     onEndCall: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
+    var speakerMuted by remember { mutableStateOf(false) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
 
-    BackHandler { onEndCall() }
+    BackHandler {
+        onEndCall()
+    }
 
     LaunchedEffect(Unit) {
-        onStartSession()
+        onStartCallSession()
+        while (true) {
+            delay(1000L)
+            elapsedSeconds++
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            onDisposeSession()
+            onStopVoice()
         }
     }
 
-    val formattedTimer = rememberFormattedTimer(callDurationSeconds)
+    val timerText = String.format("%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(AmeliaDarkBgTop, Color(0xFF19112A), AmeliaDarkBgBottom)
-                )
-            )
+            .background(colors.backgroundBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(horizontal = 22.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(
-                    onClick = onEndCall,
-                    modifier = Modifier.testTag("video_call_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Amelia",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
-                    )
-                    Text(
-                        text = formattedTimer,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.accentPink,
-                        modifier = Modifier.testTag("video_call_timer")
-                    )
-                }
-
+            // Top call header
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
-                    Text(
-                        text = "✦ $modelLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(colors.onlineGreen)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Amelia Live Video · $timerText",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+
+                if (!hasAnyApiKey) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenApiKeys),
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.accentPink)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, tint = colors.accentPink, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Add free Gemini key for API voice",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentPink
+                            )
+                        }
+                    }
                 }
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // Center animated orb with real-time API audio lip-sync mouth
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AmeliaGlowingOrb(
-                    size = 254.dp,
+                    size = 210.dp,
                     isListening = isListening,
                     isSpeaking = isSpeaking,
-                    amplitude = voiceAmplitude,
                     showLipSyncMouth = true,
-                    mouthOpenness = mouthOpenness,
-                    onClick = if (!isMuted) onTapTalk else null
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = when {
-                        isMuted -> "Microphone muted"
-                        isSpeaking -> "Amelia is speaking…"
-                        isListening -> "Listening to you…"
-                        else -> "Tap the orb or mic to talk"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isSpeaking || isListening) colors.accentPink else Color.White.copy(alpha = 0.72f)
+                    mouthOpenness = if (speakerMuted) 0f else mouthOpenness
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White.copy(alpha = 0.07f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
-                ) {
+                Text(
+                    text = "Amelia",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = when {
+                        isSpeaking -> "Speaking with you…"
+                        isListening -> "Listening to $userName…"
+                        else -> "Live session active"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.accentPink
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                val caption = when {
+                    partialTranscript.isNotBlank() -> "“$partialTranscript”"
+                    lastAmeliaReply.isNotBlank() -> lastAmeliaReply
+                    else -> "Just speak naturally in Hindi or English."
+                }
+
+                AmeliaGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (isListening && partialTranscript.isNotBlank()) {
-                            "You: \"$partialTranscript\""
-                        } else {
-                            lastAmeliaSpeech
-                        },
+                        text = caption,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.92f),
+                        color = colors.textPrimary,
                         textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+            // Bottom Call Controls
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
+                // Speaker mute toggle
+                Box(
                     modifier = Modifier
-                        .testTag("video_call_talk_button")
-                        .clip(RoundedCornerShape(26.dp))
-                        .clickable(enabled = !isMuted, onClick = onTapTalk),
-                    shape = RoundedCornerShape(26.dp),
-                    color = Color.Transparent
+                        .size(56.dp)
+                        .testTag("video_speaker_button")
+                        .clip(CircleShape)
+                        .background(colors.surfaceCard)
+                        .clickable {
+                            speakerMuted = !speakerMuted
+                            if (speakerMuted) onStopVoice()
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .background(colors.primaryGradient)
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isListening) Icons.Filled.Stop else Icons.Filled.PhoneInTalk,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isListening) "Listening…" else "Talk to Amelia",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
-                        )
-                    }
+                    Icon(
+                        imageVector = if (speakerMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (speakerMuted) "Unmute Amelia" else "Mute Amelia",
+                        tint = colors.textPrimary
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(22.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                // End call button
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .testTag("video_end_call_button")
+                        .clip(CircleShape)
+                        .background(AmeliaCallRed)
+                        .clickable(onClick = onEndCall),
+                    contentAlignment = Alignment.Center
                 ) {
-                    CallRoundControl(
-                        icon = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        label = if (isMuted) "Unmute" else "Mute",
-                        containerColor = if (isMuted) colors.accentPink else Color.White.copy(alpha = 0.14f),
-                        onClick = onToggleMute,
-                        testTag = "video_call_mute_button"
+                    Icon(
+                        imageVector = Icons.Filled.CallEnd,
+                        contentDescription = "End video call",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
                     )
+                }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(72.dp)
-                                .testTag("video_call_end_button")
-                                .shadow(12.dp, CircleShape, ambientColor = AmeliaCallRed, spotColor = AmeliaCallRed)
-                                .clip(CircleShape)
-                                .background(AmeliaCallRed)
-                                .clickable(onClick = onEndCall),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CallEnd,
-                                contentDescription = "End video call",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
+                // Mic button
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("video_mic_button")
+                        .clip(CircleShape)
+                        .background(
+                            if (isListening) colors.primaryGradient
+                            else androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(colors.surfaceCard, colors.surfaceCard)
                             )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "End",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.85f)
                         )
-                    }
-
-                    CallRoundControl(
-                        icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.VolumeOff,
-                        label = if (isSpeakerOn) "Speaker" else "Earpiece",
-                        containerColor = if (isSpeakerOn) colors.accentPurple else Color.White.copy(alpha = 0.14f),
-                        onClick = onToggleSpeaker,
-                        testTag = "video_call_speaker_button"
+                        .clickable(onClick = onTapMic),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isListening) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        contentDescription = if (isListening) "Listening" else "Tap to talk",
+                        tint = if (isListening) Color.White else colors.textPrimary
                     )
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
-}
-
-@Composable
-private fun CallRoundControl(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    containerColor: Color,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(60.dp)
-                .testTag(testTag)
-                .clip(CircleShape)
-                .background(containerColor)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(26.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.85f)
-        )
-    }
-}
-
-private fun rememberFormattedTimer(totalSeconds: Int): String {
-    val mins = totalSeconds / 60
-    val secs = totalSeconds % 60
-    return String.format("%02d:%02d", mins, secs)
 }

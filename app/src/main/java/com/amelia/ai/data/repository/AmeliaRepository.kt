@@ -1,12 +1,17 @@
 package com.amelia.ai.data.repository
 
+import android.content.Context
+import android.graphics.Bitmap
 import com.amelia.ai.data.ai.AiModelOption
 import com.amelia.ai.data.ai.AiProvider
 import com.amelia.ai.data.ai.AmeliaAiClient
 import com.amelia.ai.data.ai.AmeliaAiReply
+import com.amelia.ai.data.ai.AmeliaImageResult
+import com.amelia.ai.data.ai.FirebaseSetupTracker
 import com.amelia.ai.data.ai.KeyImportParser
 import com.amelia.ai.data.ai.KeyImportResult
 import com.amelia.ai.data.ai.ModelCatalog
+import com.amelia.ai.data.ai.VoiceAudioResult
 import com.amelia.ai.data.local.AmeliaDatabase
 import com.amelia.ai.data.local.ApiKeySlotEntity
 import com.amelia.ai.data.local.ChatMessageEntity
@@ -14,9 +19,11 @@ import com.amelia.ai.data.local.CodeSnippetEntity
 import com.amelia.ai.data.local.MemoryNoteEntity
 import com.amelia.ai.data.prefs.AmeliaPreferences
 import com.amelia.ai.data.prefs.AmeliaUserSettings
+import com.amelia.ai.data.security.ApiKeyCrypto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import java.io.File
 
 class AmeliaRepository(
     private val database: AmeliaDatabase,
@@ -36,8 +43,9 @@ class AmeliaRepository(
 
     val localStorageBytesFlow: Flow<Long> = combine(
         chatDao.observeChatByteSize(),
-        memoryDao.observeMemoryByteSize()
-    ) { chatBytes, memBytes -> chatBytes + memBytes }
+        memoryDao.observeMemoryByteSize(),
+        codeDao.observeCodeByteSize()
+    ) { chatBytes, memBytes, codeBytes -> chatBytes + memBytes + codeBytes }
 
     val availableModelsFlow: Flow<List<AiModelOption>> = apiKeySlotsFlow.combine(settingsFlow) { slots, _ ->
         val builtIns = ModelCatalog.builtInModels.toMutableList()
@@ -53,7 +61,7 @@ class AmeliaRepository(
                         modelId = slot.modelName,
                         shortPillLabel = ModelCatalog.shortLabelFor(slot.modelName),
                         displayName = "${slot.label} · ${slot.modelName}",
-                        supportsVision = provider == AiProvider.GEMINI,
+                        supportsVision = provider == AiProvider.GEMINI || provider == AiProvider.FIREBASE_GEMINI,
                         badge = "Imported · Free",
                         customBaseUrl = slot.baseUrl
                     )
@@ -63,15 +71,32 @@ class AmeliaRepository(
         builtIns
     }
 
+    suspend fun hasAnyEnabledKey(): Boolean {
+        return keyDao.getAllSlotsOnce().any { it.isEnabled && ApiKeyCrypto.decrypt(it.apiKey).isNotBlank() }
+    }
+
+    suspend fun isAnyAiBackendReady(): Boolean {
+        return FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini || hasAnyEnabledKey()
+    }
+
     suspend fun sendMessageToAmelia(
         userMessage: String,
         imageUri: String? = null,
+        imageBitmap: Bitmap? = null,
         imageBase64: String? = null,
         imageMimeType: String = "image/jpeg",
-        screenContextSummary: String? = null
+        screenContextSummary: String? = null,
+        onPartialText: ((String) -> Unit)? = null
     ): AmeliaAiReply {
         val settings = settingsFlow.first()
         val recent = chatDao.getRecentMessages(6).reversed()
+
+        if (!isAnyAiBackendReady()) {
+            return AmeliaAiReply(
+                text = FirebaseSetupTracker.status.value.detailMessage,
+                isMissingKeyNotice = true
+            )
+        }
 
         chatDao.insert(
             ChatMessageEntity(
@@ -98,24 +123,28 @@ class AmeliaRepository(
             preferredModelId = settings.selectedModel,
             memoryNotes = topMemories,
             recentMessages = recent,
+            imageBitmap = imageBitmap,
             imageBase64 = imageBase64,
             imageMimeType = imageMimeType,
             translateMode = settings.translateModeEnabled,
-            screenContextSummary = screenContextSummary
+            screenContextSummary = screenContextSummary,
+            onPartialText = onPartialText
         )
 
-        chatDao.insert(
-            ChatMessageEntity(
-                role = "amelia",
-                content = reply.text,
-                codeLanguage = reply.extractedCode?.language,
-                codeContent = reply.extractedCode?.code,
-                modelUsed = reply.modelUsed.ifBlank { null }
+        if (!reply.isMissingKeyNotice) {
+            chatDao.insert(
+                ChatMessageEntity(
+                    role = "amelia",
+                    content = reply.text,
+                    codeLanguage = reply.extractedCode?.language,
+                    codeContent = reply.extractedCode?.code,
+                    modelUsed = reply.modelUsed.ifBlank { null }
+                )
             )
-        )
+        }
 
         reply.extractedCode?.let { code ->
-            val title = userMessage.trim().take(42).ifBlank { "Amelia ${code.language.uppercase()} Snippet" }
+            val title = userMessage.trim().take(42).ifBlank { "Amelia ${code.language.uppercase()} Project" }
             codeDao.insert(
                 CodeSnippetEntity(
                     title = title,
@@ -128,13 +157,69 @@ class AmeliaRepository(
         return reply
     }
 
-    suspend fun insertDirectExchange(userMessage: String, ameliaReply: String) {
-        chatDao.insert(ChatMessageEntity(role = "user", content = userMessage))
-        chatDao.insert(ChatMessageEntity(role = "amelia", content = ameliaReply))
+    suspend fun synthesizeVoicePcm(text: String): VoiceAudioResult {
+        val settings = settingsFlow.first()
+        val preferFirebase = AiProvider.fromId(settings.selectedProvider) == AiProvider.FIREBASE_GEMINI ||
+            FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini
+        return aiClient.synthesizeVoicePcm(
+            text = text,
+            voiceName = settings.selectedVoiceName.ifBlank { "Aoede" },
+            preferFirebase = preferFirebase
+        )
     }
 
-    suspend fun clearChatHistory() {
-        chatDao.clearAll()
+    suspend fun generateImageWithAmelia(context: Context, prompt: String): AmeliaImageResult {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) {
+            return AmeliaImageResult(caption = "Tell me what picture you'd like me to make.")
+        }
+        if (!isAnyAiBackendReady()) {
+            return AmeliaImageResult(
+                caption = "Connect Firebase Gemini or add a Gemini key in Settings to make pictures.",
+                isMissingKeyNotice = true
+            )
+        }
+
+        chatDao.insert(
+            ChatMessageEntity(
+                role = "user",
+                content = "Make a picture: $cleanPrompt"
+            )
+        )
+
+        val settings = settingsFlow.first()
+        val preferFirebase = AiProvider.fromId(settings.selectedProvider) == AiProvider.FIREBASE_GEMINI ||
+            FirebaseSetupTracker.status.value.canUseNativeFirebaseGemini
+
+        val result = aiClient.generateImage(context, cleanPrompt, preferFirebase = preferFirebase)
+        if (!result.isMissingKeyNotice) {
+            chatDao.insert(
+                ChatMessageEntity(
+                    role = "amelia",
+                    content = result.caption,
+                    imageUri = result.imageUri,
+                    modelUsed = result.modelUsed.ifBlank { null }
+                )
+            )
+        }
+        return result
+    }
+
+    suspend fun deleteLastMessage(): Boolean = chatDao.deleteLastMessage() > 0
+
+    suspend fun deleteMessageById(id: Long) = chatDao.deleteById(id)
+
+    suspend fun clearChatHistory() = chatDao.clearAll()
+
+    fun getGeneratedImagesByteSize(context: Context): Long {
+        val dir = File(context.filesDir, "amelia_images")
+        if (!dir.exists()) return 0L
+        return dir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clearGeneratedImages(context: Context) {
+        val dir = File(context.filesDir, "amelia_images")
+        dir.listFiles()?.forEach { it.delete() }
     }
 
     suspend fun addMemoryNote(category: String, summary: String, isPinned: Boolean = false) {
@@ -153,34 +238,27 @@ class AmeliaRepository(
         memoryDao.update(note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()))
     }
 
-    suspend fun deleteMemoryNote(id: Long) {
-        memoryDao.deleteById(id)
-    }
+    suspend fun deleteMemoryNote(id: Long) = memoryDao.deleteById(id)
 
-    suspend fun clearAllMemories() {
-        memoryDao.clearAll()
-    }
+    suspend fun clearAllMemories() = memoryDao.clearAll()
 
     suspend fun saveApiKeySlot(slot: ApiKeySlotEntity) {
-        keyDao.upsert(slot)
+        val encryptedSlot = slot.copy(apiKey = ApiKeyCrypto.encrypt(slot.apiKey))
+        keyDao.upsert(encryptedSlot)
     }
 
-    suspend fun deleteApiKeySlot(slotIndex: Int) {
-        keyDao.deleteSlot(slotIndex)
-    }
+    suspend fun deleteApiKeySlot(slotIndex: Int) = keyDao.deleteSlot(slotIndex)
 
-    suspend fun resetAllExhaustedSlots() {
-        keyDao.resetAllExhausted()
-    }
+    suspend fun resetAllExhaustedSlots() = keyDao.resetAllExhausted()
 
     suspend fun importKeysFromJson(rawJson: String): KeyImportResult {
         val existing = keyDao.getAllSlotsOnce()
-        val existingKeys = existing.map { it.apiKey.trim() }.toSet()
+        val existingPlainKeys = existing.map { ApiKeyCrypto.decrypt(it.apiKey).trim() }.toSet()
         val usedIndices = existing.map { it.slotIndex }.toSet()
         val freeIndices = (1..KeyImportParser.MAX_SLOTS).filter { it !in usedIndices }.toMutableList()
 
         val parsed = KeyImportParser.parseJson(rawJson, startSlotIndex = 1)
-        val freshUnique = parsed.slots.filter { it.apiKey.trim() !in existingKeys }
+        val freshUnique = parsed.slots.filter { it.apiKey.trim() !in existingPlainKeys }
         if (freshUnique.isEmpty()) {
             return if (parsed.slots.isNotEmpty()) {
                 KeyImportResult(emptyList(), "All ${parsed.slots.size} keys from that JSON are already saved.")
@@ -189,41 +267,50 @@ class AmeliaRepository(
             }
         }
 
-        // Fill free slots first; if importing more keys than remaining free slots, overwrite from slot 1 upward
         val assignedSlots = if (freshUnique.size <= freeIndices.size) {
             freshUnique.mapIndexed { i, slot ->
-                slot.copy(slotIndex = freeIndices[i])
+                slot.copy(
+                    slotIndex = freeIndices[i],
+                    apiKey = ApiKeyCrypto.encrypt(slot.apiKey)
+                )
             }
         } else {
             freshUnique.take(KeyImportParser.MAX_SLOTS).mapIndexed { i, slot ->
-                slot.copy(slotIndex = i + 1)
+                slot.copy(
+                    slotIndex = i + 1,
+                    apiKey = ApiKeyCrypto.encrypt(slot.apiKey)
+                )
             }
         }
 
         keyDao.upsertAll(assignedSlots)
-        val firstImported = assignedSlots.first()
-        preferences.setSelectedModel(
-            provider = firstImported.provider,
-            modelId = firstImported.modelName,
-            displayLabel = ModelCatalog.shortLabelFor(firstImported.modelName)
-        )
         val providerCount = assignedSlots.map { it.provider }.distinct().size
         return KeyImportResult(
             slots = assignedSlots,
-            summary = "Imported ${assignedSlots.size} key slot${if (assignedSlots.size == 1) "" else "s"} across $providerCount provider${if (providerCount == 1) "" else "s"}."
+            summary = "Encrypted & imported ${assignedSlots.size} key slot${if (assignedSlots.size == 1) "" else "s"} across $providerCount provider${if (providerCount == 1) "" else "s"}."
         )
     }
 
-    suspend fun deleteCodeSnippet(id: Long) {
-        codeDao.deleteById(id)
+    suspend fun saveCodeSnippet(title: String, language: String, code: String): Long {
+        return codeDao.insert(
+            CodeSnippetEntity(
+                title = title.trim().ifBlank { "HTML Project" },
+                language = language.trim().lowercase().ifBlank { "html" },
+                code = code
+            )
+        )
     }
+
+    suspend fun updateCodeSnippet(snippet: CodeSnippetEntity) = codeDao.update(snippet)
+
+    suspend fun deleteCodeSnippet(id: Long) = codeDao.deleteById(id)
 
     suspend fun seedStarterSnippetIfEmpty() {
         val existing = codeSnippetsFlow.first()
         if (existing.isEmpty()) {
             codeDao.insert(
                 CodeSnippetEntity(
-                    title = "Amelia Neon Welcome Card",
+                    title = "Amelia Neon Welcome App",
                     language = "html",
                     code = """
 <!DOCTYPE html>
@@ -260,7 +347,7 @@ class AmeliaRepository(
   <div class="card">
     <div class="orb">✦</div>
     <h2>Hello, Rio!</h2>
-    <p id="msg">Amelia's live HTML preview is ready.</p>
+    <p id="msg">Amelia's live HTML project preview is ready.</p>
     <button onclick="document.getElementById('msg').innerText='Sparkling live inside Amelia ✨'">Tap Me</button>
   </div>
 </body>
@@ -298,5 +385,9 @@ class AmeliaRepository(
                 )
             )
         }
+    }
+
+    companion object {
+        const val MAX_LOCAL_MEMORY_BYTES = 300L * 1024L * 1024L // 300 MB local budget
     }
 }

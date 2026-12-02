@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,73 +18,51 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.amelia.ai.data.prefs.AmeliaUserSettings
-import com.amelia.ai.ui.components.AmeliaGlassCard
 import com.amelia.ai.ui.components.AmeliaGlowingOrb
+import com.amelia.ai.ui.theme.AmeliaCallRed
 import com.amelia.ai.ui.theme.LocalAmeliaColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
-    settings: AmeliaUserSettings,
+    userName: String,
+    isDarkMode: Boolean,
     isListening: Boolean,
     isSpeaking: Boolean,
-    isThinking: Boolean,
-    voiceAmplitude: Float,
+    isLiveSessionActive: Boolean,
+    hasAnyApiKey: Boolean,
     partialTranscript: String,
-    lastAmeliaSpeech: String,
-    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    statusText: String,
     onToggleTheme: () -> Unit,
-    onMicClick: () -> Unit,
+    onTapMic: () -> Unit,
     onChipClick: (String) -> Unit,
-    onOpenChat: () -> Unit,
-    onOpenVideoCall: () -> Unit,
-    onRegisterScreenItems: (List<String>) -> Unit
+    onAddKeyClick: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
-
-    val chipItems = listOf(
-        Triple(1, "Talk to Amelia", Icons.Filled.RecordVoiceOver),
-        Triple(2, "Open YouTube", Icons.Filled.PlayCircle),
-        Triple(3, "Play music", Icons.Filled.MusicNote),
-        Triple(4, "What's on my screen?", Icons.Filled.Visibility)
-    )
-
-    LaunchedEffect(Unit) {
-        onRegisterScreenItems(chipItems.map { it.second })
-    }
 
     Box(
         modifier = Modifier
@@ -96,62 +73,69 @@ fun HomeScreen(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 22.dp, vertical = 12.dp),
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Top bar: Amelia brand badge + Moon/Sun dark/light switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(999.dp),
                     color = colors.surfaceCard,
                     border = BorderStroke(1.dp, colors.cardBorder)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(colors.onlineGreen)
+                                .background(if (isLiveSessionActive) colors.accentPink else colors.onlineGreen)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Amelia · ✦ ${settings.selectedModelLabel}",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = if (isLiveSessionActive) "Live session" else "Amelia",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.accentPink.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, colors.accentPink.copy(alpha = 0.45f))
-                    ) {
-                        IconButton(
-                            onClick = onOpenVideoCall,
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!hasAnyApiKey) {
+                        Surface(
                             modifier = Modifier
-                                .size(44.dp)
-                                .testTag("home_video_call_button")
+                                .testTag("home_add_key_pill")
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onAddKeyClick),
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.accentPink.copy(alpha = 0.6f))
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Videocam,
-                                contentDescription = "Start Video Call",
-                                tint = colors.accentPink,
-                                modifier = Modifier.size(21.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Key,
+                                    contentDescription = "Add API key",
+                                    tint = colors.accentPink,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Add key",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accentPink
+                                )
+                            }
                         }
                     }
 
@@ -164,167 +148,136 @@ fun HomeScreen(
                             onClick = onToggleTheme,
                             modifier = Modifier
                                 .size(44.dp)
-                                .testTag("home_theme_toggle_button")
+                                .testTag("home_theme_toggle")
                         ) {
                             Icon(
-                                imageVector = if (settings.isDarkMode) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-                                contentDescription = if (settings.isDarkMode) "Switch to light mode" else "Switch to dark mode",
-                                tint = colors.accentPink,
-                                modifier = Modifier.size(22.dp)
+                                imageVector = if (isDarkMode) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = if (isDarkMode) "Switch to light mode" else "Switch to dark mode",
+                                tint = colors.accentPink
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.weight(0.55f))
 
+            // Big upper orb: VISUAL ANIMATION ONLY (onClick = null, never acts as mic)
             AmeliaGlowingOrb(
-                size = 216.dp,
+                size = 156.dp,
                 isListening = isListening,
                 isSpeaking = isSpeaking,
-                amplitude = voiceAmplitude,
-                onClick = onMicClick
+                onClick = null
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "Hello, ${settings.userName}",
-                style = MaterialTheme.typography.displaySmall,
+                text = "Hello, $userName",
+                style = MaterialTheme.typography.headlineLarge,
                 color = colors.textPrimary,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            val statusSubtitle = when {
-                isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                isListening -> "Listening to you…"
-                isThinking -> "Thinking…"
-                isSpeaking -> "Amelia is talking…"
+            val subtitleText = when {
+                partialTranscript.isNotBlank() -> "“$partialTranscript”"
+                isListening -> "Listening to you, $userName…"
+                isSpeaking -> "Amelia is speaking…"
+                statusText.isNotBlank() && statusText.length <= 72 -> statusText
                 else -> "I'm listening — just talk to me"
             }
 
             Text(
-                text = statusSubtitle,
-                style = MaterialTheme.typography.bodyLarge,
+                text = subtitleText,
+                style = MaterialTheme.typography.bodyMedium,
                 color = if (isListening || isSpeaking) colors.accentPink else colors.textSecondary,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp)
             )
 
-            if (lastAmeliaSpeech.isNotBlank() && lastAmeliaSpeech != "I'm listening — just talk to me") {
-                Spacer(modifier = Modifier.height(14.dp))
-                AmeliaGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(14.dp),
-                    onClick = onOpenChat
-                ) {
-                    Text(
-                        text = lastAmeliaSpeech,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.weight(0.45f))
 
-            Spacer(modifier = Modifier.height(22.dp))
-
+            // 4 Quick action chips
+            val chips = listOf(
+                "Talk to Amelia",
+                "Open YouTube",
+                "Play music",
+                "What's on my screen?"
+            )
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                chipItems.forEach { (num, label, icon) ->
-                    HomeQuickChip(
-                        number = num,
-                        label = label,
-                        icon = icon,
-                        onClick = { onChipClick(label) }
-                    )
+                chips.forEach { label ->
+                    Surface(
+                        modifier = Modifier
+                            .testTag("home_chip_${label.lowercase().replace(" ", "_").replace("?", "").replace("'", "")}")
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onChipClick(label) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.weight(0.55f))
 
+            // The ONLY real working mic on Home — always visible without scrolling!
             Box(
                 modifier = Modifier
-                    .size(84.dp)
+                    .size(72.dp)
                     .testTag("home_mic_button")
                     .shadow(
-                        elevation = 18.dp,
+                        elevation = 12.dp,
                         shape = CircleShape,
                         ambientColor = colors.accentPink,
                         spotColor = colors.accentPurple
                     )
                     .clip(CircleShape)
-                    .background(colors.primaryGradient)
-                    .clickable(onClick = onMicClick),
+                    .background(
+                        if (isListening) {
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(AmeliaCallRed, colors.accentPink)
+                            )
+                        } else {
+                            colors.primaryGradient
+                        }
+                    )
+                    .clickable(onClick = onTapMic),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isListening) Icons.Filled.Stop else Icons.Filled.Mic,
                     contentDescription = if (isListening) "Stop listening" else "Talk to Amelia",
                     tint = Color.White,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = if (settings.wakeWordEnabled) {
-                    "Tap mic or say \"Hey Amelia\""
-                } else {
-                    "Tap mic to talk"
-                },
-                style = MaterialTheme.typography.labelMedium,
+                text = if (isListening) "Tap to stop" else "Tap to talk",
+                style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
-        }
-    }
-}
-
-@Composable
-private fun HomeQuickChip(
-    number: Int,
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    val colors = LocalAmeliaColors.current
-    Surface(
-        modifier = Modifier
-            .testTag("home_chip_$number")
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
-        color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.cardBorder)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.accentPink,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                color = colors.textPrimary
-            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

@@ -9,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -70,9 +72,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.amelia.ai.data.ai.AiModelOption
 import com.amelia.ai.ui.theme.LocalAmeliaColors
 
+/**
+ * Lightweight, GPU-accelerated Amelia glowing orb.
+ * Caches all gradients and the star path once via drawWithCache and animates ONLY GPU
+ * scale/opacity via graphicsLayer — zero per-frame allocations, zero lag or ANR.
+ */
 @Composable
 fun AmeliaGlowingOrb(
     modifier: Modifier = Modifier,
@@ -82,167 +90,195 @@ fun AmeliaGlowingOrb(
     amplitude: Float = 0f,
     showLipSyncMouth: Boolean = false,
     mouthOpenness: Float = 0f,
+    animate: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
     val colors = LocalAmeliaColors.current
     val infiniteTransition = rememberInfiniteTransition(label = "amelia_orb")
 
-    val breathe by infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "breathe"
-    )
+    val breatheScale by if (animate) {
+        infiniteTransition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "breathe"
+        )
+    } else {
+        androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    }
 
-    val ringPulse by infiniteTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isListening || isSpeaking) 950 else 2800),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "ring_pulse"
-    )
+    val pulseProgress by if (animate && (isListening || isSpeaking)) {
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "halo_pulse"
+        )
+    } else {
+        androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
 
     val animatedMouth by animateFloatAsState(
         targetValue = if (showLipSyncMouth) mouthOpenness.coerceIn(0f, 1f) else 0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
         label = "mouth_open"
     )
 
-    val activeBoost = when {
-        isListening -> 0.08f + amplitude * 0.14f
-        isSpeaking -> 0.06f + animatedMouth * 0.10f
+    val reactiveScale = (breatheScale + when {
+        isSpeaking -> animatedMouth * 0.06f
+        isListening -> 0.03f + amplitude * 0.06f
         else -> 0f
-    }
+    }).coerceAtMost(1.12f)
 
-    val clickableModifier = if (onClick != null) {
-        modifier
-            .size(size)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-    } else {
-        modifier.size(size)
-    }
-
-    Box(
-        modifier = clickableModifier.semantics {
-            contentDescription = if (isSpeaking) "Amelia is speaking" else if (isListening) "Amelia is listening" else "Amelia glowing orb"
-        },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(size)) {
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val baseRadius = (this.size.minDimension / 2f) * 0.64f * (breathe + activeBoost).coerceAtMost(1.16f)
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        colors.accentPink.copy(alpha = if (isListening || isSpeaking) 0.42f else 0.28f),
-                        colors.accentPurple.copy(alpha = 0.16f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = this.size.minDimension * 0.50f
-                ),
-                radius = this.size.minDimension * 0.50f,
-                center = center
-            )
-
-            if (isListening || isSpeaking) {
-                val haloRadius = baseRadius * ringPulse
-                val haloAlpha = (1.26f - ringPulse).coerceIn(0f, 0.55f)
-                drawCircle(
-                    color = colors.accentPink.copy(alpha = haloAlpha),
-                    radius = haloRadius,
-                    center = center,
-                    style = Stroke(width = 3.dp.toPx())
-                )
+    val containerModifier = modifier
+        .size(size)
+        .then(
+            if (onClick != null) {
+                Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onClick)
+            } else {
+                Modifier
             }
-
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(colors.accentPink, colors.accentPurple),
-                    start = Offset(center.x - baseRadius, center.y - baseRadius),
-                    end = Offset(center.x + baseRadius, center.y + baseRadius)
-                ),
-                radius = baseRadius,
-                center = center
-            )
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.45f),
-                        Color.Transparent
-                    ),
-                    center = Offset(center.x - baseRadius * 0.34f, center.y - baseRadius * 0.36f),
-                    radius = baseRadius * 0.58f
-                ),
-                radius = baseRadius * 0.58f,
-                center = Offset(center.x - baseRadius * 0.34f, center.y - baseRadius * 0.36f)
-            )
-
-            drawCircle(
-                color = Color.White.copy(alpha = 0.32f),
-                radius = baseRadius,
-                center = center,
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-
-            val starCenterY = if (showLipSyncMouth) center.y - baseRadius * 0.16f else center.y
-            val starOuter = baseRadius * (if (showLipSyncMouth) 0.30f else 0.42f)
-            val starInner = starOuter * 0.24f
-            val starPath = Path().apply {
-                moveTo(center.x, starCenterY - starOuter)
-                quadraticTo(center.x + starInner * 0.35f, starCenterY - starInner * 0.35f, center.x + starOuter, starCenterY)
-                quadraticTo(center.x + starInner * 0.35f, starCenterY + starInner * 0.35f, center.x, starCenterY + starOuter)
-                quadraticTo(center.x - starInner * 0.35f, starCenterY + starInner * 0.35f, center.x - starOuter, starCenterY)
-                quadraticTo(center.x - starInner * 0.35f, starCenterY - starInner * 0.35f, center.x, starCenterY - starOuter)
-                close()
-            }
-            drawPath(path = starPath, color = Color.White)
-
-            if (showLipSyncMouth) {
-                val mouthCenterY = center.y + baseRadius * 0.36f
-                val mouthWidth = baseRadius * (0.42f + animatedMouth * 0.14f)
-                val mouthHeight = baseRadius * (0.06f + animatedMouth * 0.28f)
-
-                if (animatedMouth > 0.08f) {
-                    drawRoundRect(
-                        color = Color(0xFF2B1038).copy(alpha = 0.88f),
-                        topLeft = Offset(center.x - mouthWidth / 2f, mouthCenterY - mouthHeight / 2f),
-                        size = Size(mouthWidth, mouthHeight),
-                        cornerRadius = CornerRadius(mouthHeight / 2f, mouthHeight / 2f)
-                    )
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.88f),
-                        topLeft = Offset(center.x - mouthWidth / 2f, mouthCenterY - mouthHeight / 2f),
-                        size = Size(mouthWidth, mouthHeight),
-                        cornerRadius = CornerRadius(mouthHeight / 2f, mouthHeight / 2f),
-                        style = Stroke(width = 2.4.dp.toPx())
-                    )
-                } else {
-                    val smilePath = Path().apply {
-                        moveTo(center.x - mouthWidth * 0.48f, mouthCenterY - 2.dp.toPx())
-                        quadraticTo(
-                            center.x,
-                            mouthCenterY + baseRadius * 0.13f,
-                            center.x + mouthWidth * 0.48f,
-                            mouthCenterY - 2.dp.toPx()
-                        )
-                    }
-                    drawPath(
-                        path = smilePath,
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
+        )
+        .semantics {
+            contentDescription = when {
+                isSpeaking -> "Amelia is speaking"
+                isListening -> "Amelia is listening"
+                else -> "Amelia visual orb"
             }
         }
+
+    Box(
+        modifier = containerModifier,
+        contentAlignment = Alignment.Center
+    ) {
+        // Cached ambient halo glow (GPU opacity/scale only)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = reactiveScale
+                    scaleY = reactiveScale
+                }
+                .drawWithCache {
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    val haloBrush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.accentPink.copy(alpha = 0.34f),
+                            colors.accentPurple.copy(alpha = 0.14f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = this.size.minDimension * 0.50f
+                    )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = haloBrush,
+                            radius = this.size.minDimension * 0.50f,
+                            center = center
+                        )
+                    }
+                }
+        )
+
+        // Active listening/speaking ripple ring (GPU transform + alpha only)
+        if (animate && (isListening || isSpeaking)) {
+            Box(
+                modifier = Modifier
+                    .size(size * 0.68f)
+                    .graphicsLayer {
+                        val s = 0.95f + pulseProgress * 0.42f
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - pulseProgress) * 0.55f
+                    }
+                    .border(2.5.dp, colors.accentPink, CircleShape)
+            )
+        }
+
+        // Core orb + star (cached gradients and Path, animated only via GPU graphicsLayer)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = reactiveScale
+                    scaleY = reactiveScale
+                }
+                .drawWithCache {
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    val baseRadius = (this.size.minDimension / 2f) * 0.64f
+
+                    val orbBrush = Brush.linearGradient(
+                        colors = listOf(colors.accentPink, colors.accentPurple),
+                        start = Offset(center.x - baseRadius, center.y - baseRadius),
+                        end = Offset(center.x + baseRadius, center.y + baseRadius)
+                    )
+                    val specularCenter = Offset(center.x - baseRadius * 0.32f, center.y - baseRadius * 0.34f)
+                    val specularBrush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.42f), Color.Transparent),
+                        center = specularCenter,
+                        radius = baseRadius * 0.56f
+                    )
+                    val rimStroke = Stroke(width = 1.5.dp.toPx())
+
+                    val starCenterY = if (showLipSyncMouth) center.y - baseRadius * 0.16f else center.y
+                    val starOuter = baseRadius * (if (showLipSyncMouth) 0.28f else 0.40f)
+                    val starInner = starOuter * 0.24f
+                    val starPath = Path().apply {
+                        moveTo(center.x, starCenterY - starOuter)
+                        quadraticTo(center.x + starInner * 0.35f, starCenterY - starInner * 0.35f, center.x + starOuter, starCenterY)
+                        quadraticTo(center.x + starInner * 0.35f, starCenterY + starInner * 0.35f, center.x, starCenterY + starOuter)
+                        quadraticTo(center.x - starInner * 0.35f, starCenterY + starInner * 0.35f, center.x - starOuter, starCenterY)
+                        quadraticTo(center.x - starInner * 0.35f, starCenterY - starInner * 0.35f, center.x, starCenterY - starOuter)
+                        close()
+                    }
+                    val smilePath = Path().apply {
+                        val mouthCenterY = center.y + baseRadius * 0.35f
+                        val mouthHalfW = baseRadius * 0.21f
+                        moveTo(center.x - mouthHalfW, mouthCenterY - 2.dp.toPx())
+                        quadraticTo(center.x, mouthCenterY + baseRadius * 0.13f, center.x + mouthHalfW, mouthCenterY - 2.dp.toPx())
+                    }
+                    val smileStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    val openMouthStroke = Stroke(width = 2.2.dp.toPx())
+
+                    onDrawBehind {
+                        drawCircle(brush = orbBrush, radius = baseRadius, center = center)
+                        drawCircle(brush = specularBrush, radius = baseRadius * 0.56f, center = specularCenter)
+                        drawCircle(color = Color.White.copy(alpha = 0.32f), radius = baseRadius, center = center, style = rimStroke)
+                        drawPath(path = starPath, color = Color.White)
+
+                        if (showLipSyncMouth) {
+                            val mouthCenterY = center.y + baseRadius * 0.35f
+                            if (animatedMouth > 0.08f) {
+                                val mw = baseRadius * (0.40f + animatedMouth * 0.14f)
+                                val mh = baseRadius * (0.06f + animatedMouth * 0.26f)
+                                drawRoundRect(
+                                    color = Color(0xFF2B1038).copy(alpha = 0.88f),
+                                    topLeft = Offset(center.x - mw / 2f, mouthCenterY - mh / 2f),
+                                    size = Size(mw, mh),
+                                    cornerRadius = CornerRadius(mh / 2f, mh / 2f)
+                                )
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    topLeft = Offset(center.x - mw / 2f, mouthCenterY - mh / 2f),
+                                    size = Size(mw, mh),
+                                    cornerRadius = CornerRadius(mh / 2f, mh / 2f),
+                                    style = openMouthStroke
+                                )
+                            } else {
+                                drawPath(path = smilePath, color = Color.White.copy(alpha = 0.92f), style = smileStroke)
+                            }
+                        }
+                    }
+                }
+        )
     }
 }
 
@@ -257,15 +293,15 @@ fun AmeliaGradientButton(
 ) {
     val colors = LocalAmeliaColors.current
     val baseMod = modifier
-        .height(54.dp)
+        .height(52.dp)
         .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
         .shadow(
-            elevation = if (enabled) 10.dp else 0.dp,
-            shape = RoundedCornerShape(28.dp),
+            elevation = if (enabled) 8.dp else 0.dp,
+            shape = RoundedCornerShape(26.dp),
             ambientColor = colors.accentPink,
             spotColor = colors.accentPurple
         )
-        .clip(RoundedCornerShape(28.dp))
+        .clip(RoundedCornerShape(26.dp))
         .background(
             brush = if (enabled) colors.primaryGradient else Brush.horizontalGradient(
                 listOf(colors.cardBorder, colors.cardBorder)
@@ -274,7 +310,7 @@ fun AmeliaGradientButton(
         .clickable(enabled = enabled, onClick = onClick)
 
     Box(
-        modifier = baseMod.padding(horizontal = 24.dp),
+        modifier = baseMod.padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -293,7 +329,8 @@ fun AmeliaGradientButton(
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White
+                color = Color.White,
+                maxLines = 1
             )
         }
     }
@@ -317,7 +354,7 @@ fun AmeliaGlassCard(
         color = colors.surfaceCard,
         border = BorderStroke(1.dp, colors.cardBorder),
         tonalElevation = if (colors.isDark) 2.dp else 1.dp,
-        shadowElevation = if (colors.isDark) 0.dp else 2.dp
+        shadowElevation = if (colors.isDark) 0.dp else 3.dp
     ) {
         Box(modifier = Modifier.padding(contentPadding)) {
             content()
@@ -338,6 +375,10 @@ enum class MainNavTab(
     SETTINGS("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
+/**
+ * Equal-width 5-tab bottom navigation bar so every label (including "Settings") renders
+ * completely with zero clipping on all phone widths.
+ */
 @Composable
 fun AmeliaBottomNavBar(
     currentRoute: String,
@@ -345,55 +386,56 @@ fun AmeliaBottomNavBar(
 ) {
     val colors = LocalAmeliaColors.current
     Surface(
-        color = colors.surfaceCard.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.7f)),
-        shadowElevation = 8.dp
+        color = colors.surfaceCard.copy(alpha = 0.98f),
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.85f)),
+        shadowElevation = 6.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             MainNavTab.entries.forEach { tab ->
                 val selected = currentRoute == tab.route
                 Column(
                     modifier = Modifier
+                        .weight(1f)
                         .testTag("nav_${tab.route}")
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .then(
-                                if (selected) {
-                                    Modifier.background(colors.primaryGradient)
-                                } else {
-                                    Modifier
-                                }
+                                if (selected) Modifier.background(colors.primaryGradient) else Modifier
                             )
-                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = tab.label,
                             tint = if (selected) Color.White else colors.textSecondary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 0.sp
+                        ),
                         color = if (selected) colors.accentPink else colors.textSecondary,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Visible
                     )
                 }
             }

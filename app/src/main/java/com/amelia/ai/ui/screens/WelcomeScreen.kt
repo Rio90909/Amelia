@@ -10,22 +10,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.amelia.ai.ui.components.AmeliaGlassCard
@@ -44,7 +43,6 @@ import com.amelia.ai.ui.theme.LocalAmeliaColors
 
 @Composable
 fun WelcomeScreen(
-    onBack: () -> Unit,
     onGetStarted: () -> Unit
 ) {
     val colors = LocalAmeliaColors.current
@@ -53,94 +51,76 @@ fun WelcomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.backgroundBrush)
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.TopCenter
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 520.dp)
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("welcome_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to Login",
-                        tint = colors.textPrimary
-                    )
-                }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Lightweight GPU-animated orb (zero per-frame allocations, no freeze/ANR)
+                AmeliaGlowingOrb(size = 160.dp)
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 Text(
-                    text = "Back",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textSecondary
+                    text = "Meet Amelia",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "A real friend on your phone. She talks like a person, sees your screen, and remembers everything you tell her.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            AmeliaGlowingOrb(size = 176.dp)
-
             Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = "Meet Amelia",
-                style = MaterialTheme.typography.displaySmall,
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = "A real friend on your phone. She talks like a person, sees your screen, and remembers everything you tell her.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 WelcomeFeatureRow(
                     icon = Icons.Filled.GraphicEq,
                     title = "Talks like a real person — with a voice",
-                    subtitle = "Warm Hindi & English voice conversation with wake word \"Hey Amelia\"."
+                    subtitle = "Natural Hindi & English API voice — warm, short, never robotic"
                 )
                 WelcomeFeatureRow(
                     icon = Icons.Filled.Visibility,
                     title = "Sees everything on your screen",
-                    subtitle = "Reads on-screen text and buttons across apps, taps by voice, and sees photos."
+                    subtitle = "Quietly sees your screen during live sessions and taps or types for you"
                 )
                 WelcomeFeatureRow(
                     icon = Icons.Filled.Psychology,
                     title = "Remembers what you tell her",
-                    subtitle = "Long-term memory stored privately on your phone for months."
+                    subtitle = "Private on-device memory up to 300 MB right on your phone"
                 )
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             AmeliaGradientButton(
                 text = "Get started",
-                icon = Icons.AutoMirrored.Filled.ArrowForward,
+                icon = Icons.Filled.ArrowForward,
                 onClick = onGetStarted,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "welcome_get_started_button"
             )
-
-            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }
@@ -163,7 +143,7 @@ private fun WelcomeFeatureRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(colors.primaryGradient),
                 contentAlignment = Alignment.Center
@@ -172,14 +152,14 @@ private fun WelcomeFeatureRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             }
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.textPrimary
                 )
                 Spacer(modifier = Modifier.height(2.dp))
